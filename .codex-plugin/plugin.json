@@ -1,0 +1,7 @@
+{
+  "name": "yuan-research",
+  "version": "1.2.0",
+  "description": "Forensics-grade deep research, deterministic financial/brand/VoC modeling, and publication-grade PDF report skill.",
+  "license": "MIT",
+  "skills": "./skills"
+}

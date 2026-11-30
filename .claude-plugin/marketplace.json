@@ -1,0 +1,15 @@
+{
+  "name": "yuan-research",
+  "owner": {
+    "name": "Yuan"
+  },
+  "plugins": [
+    {
+      "name": "yuan-research",
+      "source": "./",
+      "description": "全维度深度调研与出版级研报生成技能（商业穿透尽调、确定性单单UE/36月P&L/对应分析精算、实时信源核验与 Bento PDF 编译）",
+      "version": "1.2.0",
+      "license": "MIT"
+    }
+  ]
+}

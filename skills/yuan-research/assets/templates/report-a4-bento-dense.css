@@ -1,0 +1,724 @@
+/* Yuan-Research v1.1 Flagship Stylesheet · A4 Bento-Dense (1 Chapter = 1 Full A4 Decision Board) */
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+html {
+  font-size: 9pt;
+  text-autospace: normal;
+  background: #FFFFFF;
+}
+
+body {
+  background: #FFFFFF;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  line-height: 1.48;
+  font-feature-settings: "tnum" 1, "kern" 1;
+}
+
+.bento-page {
+  width: 210mm;
+  height: 297mm;
+  padding: 9.5mm 11.5mm 8.5mm 11.5mm;
+  background: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  page-break-after: always;
+  break-after: page;
+  overflow: hidden;
+  position: relative;
+}
+
+.bento-page:last-child {
+  page-break-after: auto;
+  break-after: auto;
+}
+
+/* Auto-tightening fallback when a chapter has dense content */
+.bento-page.bento-compact-fit {
+  gap: 5px;
+  line-height: 1.40;
+}
+.bento-page.bento-compact-fit table.consulting-table td,
+.bento-page.bento-compact-fit table.consulting-table th {
+  padding-top: 3.5px;
+  padding-bottom: 3.5px;
+}
+
+/* Page 1: Executive Decision Cockpit */
+.hero-banner {
+  background: var(--hero-bg);
+  color: #FFFFFF;
+  border-radius: 7px;
+  padding: 13px 16px 11px 16px;
+}
+
+.hero-pill {
+  display: inline-block;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #E2E8F0;
+  font-family: var(--font-mono);
+  font-size: 7.2pt;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 2px 8px;
+  border-radius: 3px;
+  margin-bottom: 6px;
+}
+
+.hero-title {
+  font-family: var(--font-display);
+  font-size: 19pt;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  margin-bottom: 5px;
+}
+
+.hero-subtitle {
+  font-size: 8.6pt;
+  color: rgba(255, 255, 255, 0.84);
+  line-height: 1.42;
+  margin-bottom: 8px;
+}
+
+.hero-meta-bar {
+  border-top: 1px solid rgba(255, 255, 255, 0.18);
+  padding-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 7.5pt;
+  color: rgba(255, 255, 255, 0.76);
+}
+
+/* 6-Grid Bento KPI Cockpit */
+.cockpit-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}
+
+.cockpit-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 2.5px solid var(--primary);
+  border-radius: 5px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cockpit-card.danger {
+  border-top-color: var(--negative);
+}
+
+.cockpit-card.positive {
+  border-top-color: var(--positive);
+}
+
+.cockpit-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 7.6pt;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.cockpit-val {
+  font-family: var(--font-display);
+  font-size: 13.5pt;
+  font-weight: 800;
+  line-height: 1.18;
+  color: var(--ink);
+}
+
+.cockpit-card.danger .cockpit-val {
+  color: var(--negative);
+}
+
+.cockpit-card.positive .cockpit-val {
+  color: var(--positive);
+}
+
+.cockpit-note {
+  font-size: 7.5pt;
+  line-height: 1.38;
+  color: var(--ink-secondary);
+}
+
+/* Red-Card Paradox Alert Box */
+.paradox-box {
+  background: var(--negative-soft);
+  border: 1px solid #F5C2C7;
+  border-radius: 5px;
+  padding: 8px 10px;
+}
+
+.paradox-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 8.5pt;
+  font-weight: 700;
+  color: var(--negative);
+  margin-bottom: 6px;
+}
+
+.paradox-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 10px;
+  font-size: 7.6pt;
+  line-height: 1.38;
+  color: var(--ink);
+}
+
+.paradox-tag {
+  display: inline-block;
+  background: var(--negative);
+  color: #FFFFFF;
+  font-size: 7pt;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 2px;
+  margin-right: 4px;
+}
+
+/* Cover Split Cards & Compact Chapter Nav */
+.bento-two-col {
+  display: grid;
+  grid-template-columns: var(--left-fr, 1fr) var(--right-fr, 1fr);
+  gap: 8px;
+  align-items: stretch;
+}
+
+.bento-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 8px 10px;
+}
+
+.bento-card.turnaround {
+  border-left: 3.5px solid var(--positive);
+}
+
+.bento-card.risk-card {
+  background: var(--negative-soft);
+  border-color: #F5C2C7;
+  border-left: 3.5px solid var(--negative);
+}
+
+.bento-card.amber-card {
+  background: #FFFBEB;
+  border-color: #FDE68A;
+  border-left: 3.5px solid var(--warning);
+}
+
+.bento-card-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 8.8pt;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 5px;
+}
+
+.bento-card.risk-card .bento-card-title {
+  color: var(--negative);
+}
+
+.bento-list {
+  padding-left: 13px;
+  font-size: 7.8pt;
+  line-height: 1.44;
+  color: var(--ink-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bento-list strong {
+  color: var(--ink);
+}
+
+.toc-strip {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 5px 9px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 7.4pt;
+}
+
+.toc-strip a {
+  color: var(--ink-secondary);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.toc-strip b {
+  font-family: var(--font-mono);
+  color: var(--primary);
+  margin-right: 2px;
+}
+
+/* Interior Chapter Top Header */
+.bento-eyebrow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1.5px solid var(--rule-heavy);
+  padding-bottom: 4px;
+  font-size: 7.5pt;
+  color: var(--ink-muted);
+}
+
+.bento-eyebrow strong {
+  font-family: var(--font-mono);
+  color: var(--ink);
+  letter-spacing: 0.04em;
+}
+
+.bento-sec-head {
+  margin-bottom: 1px;
+}
+
+.bento-sec-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 3px;
+}
+
+.bento-sec-badge {
+  background: var(--primary);
+  color: #FFFFFF;
+  font-family: var(--font-mono);
+  font-size: 8.5pt;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.bento-sec-title {
+  font-family: var(--font-display);
+  font-size: 13.8pt;
+  font-weight: 800;
+  line-height: 1.22;
+  color: var(--ink);
+}
+
+.bento-sec-lead {
+  font-size: 8.1pt;
+  line-height: 1.44;
+  color: var(--ink-secondary);
+}
+
+.hl-red {
+  color: var(--negative);
+  font-weight: 700;
+}
+
+.hl-green {
+  color: var(--positive);
+  font-weight: 700;
+}
+
+/* Left-Image + Right-Steps Explainer (`figure_split_explainer`) */
+.fig-split-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px;
+  display: grid;
+  grid-template-columns: 0.92fr 1.08fr;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.fig-split-media {
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  min-height: 44mm;
+  max-height: 56mm;
+  position: relative;
+}
+
+.fig-split-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: var(--image-fit, cover);
+  object-position: var(--image-position, 50% 50%);
+  display: block;
+}
+
+.fig-split-steps {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.fig-split-caption {
+  font-size: 8.5pt;
+  font-weight: 700;
+  color: var(--ink);
+  border-bottom: 1px solid var(--grid-line);
+  padding-bottom: 3px;
+}
+
+.fig-step-item {
+  background: #FFFFFF;
+  border: 1px solid var(--grid-line);
+  border-left: 3px solid var(--primary);
+  border-radius: 3px;
+  padding: 4.5px 8px;
+  font-size: 7.7pt;
+  line-height: 1.38;
+  color: var(--ink-secondary);
+}
+
+.fig-step-item.bad {
+  background: var(--negative-soft);
+  border-left-color: var(--negative);
+}
+
+.fig-step-item.good {
+  background: var(--primary-soft);
+  border-left-color: var(--positive);
+}
+
+.fig-step-item strong {
+  color: var(--ink);
+}
+
+/* Multi-Layer Equity / Corporate Penetration Diagram (`layered_penetration`) */
+.penetration-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pen-layer {
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  padding: 5px 7px;
+  background: #FFFFFF;
+}
+
+.pen-layer-label {
+  font-family: var(--font-mono);
+  font-size: 7pt;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-bottom: 4px;
+}
+
+.pen-nodes {
+  display: grid;
+  grid-template-columns: repeat(var(--node-cols, 3), 1fr);
+  gap: 6px;
+}
+
+.pen-node {
+  border: 1.2px solid var(--secondary);
+  border-radius: 4px;
+  padding: 4.5px 7px;
+  font-size: 7.5pt;
+  line-height: 1.34;
+  text-align: center;
+  background: var(--surface);
+}
+
+.pen-node.controller {
+  background: var(--hero-bg);
+  border-color: var(--hero-bg);
+  color: #FFFFFF;
+}
+
+.pen-node.core-entity {
+  background: #0F172A;
+  border-color: #0F172A;
+  color: #FFFFFF;
+}
+
+.pen-node b {
+  display: block;
+  font-size: 8pt;
+}
+
+/* 4-Card Positioning Band (`price_band`) */
+.price-band-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px;
+}
+
+.price-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-size: 7.5pt;
+  line-height: 1.35;
+}
+
+.price-card.dead {
+  border-left: 3px solid var(--negative);
+  background: var(--negative-soft);
+}
+
+.price-card.star {
+  border-left: 3px solid var(--positive);
+  background: var(--primary-soft);
+}
+
+.price-card-kicker {
+  font-size: 7.3pt;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.price-card.dead .price-card-kicker { color: var(--negative); }
+.price-card.star .price-card-kicker { color: var(--positive); }
+
+.price-card-val {
+  font-family: var(--font-display);
+  font-size: 10.5pt;
+  font-weight: 800;
+  color: var(--ink);
+  margin: 2px 0;
+}
+
+/* Charts & High-Density Dark-Header Consulting Table */
+.chart-block svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.sub-heading-bar {
+  border-left: 3px solid var(--primary);
+  padding-left: 7px;
+  font-size: 8.8pt;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 2px 0 4px 0;
+}
+
+table.consulting-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 7.6pt;
+  line-height: 1.36;
+  border: 1px solid var(--border);
+  background: #FFFFFF;
+}
+
+table.consulting-table th {
+  background: var(--hero-bg);
+  color: #FFFFFF;
+  text-align: left;
+  padding: 5px 6px;
+  font-weight: 700;
+  font-size: 7.5pt;
+}
+
+table.consulting-table td {
+  padding: 4.5px 6px;
+  border-bottom: 1px solid var(--grid-line);
+  color: var(--ink-secondary);
+  vertical-align: top;
+}
+
+table.consulting-table tr:nth-child(even) td {
+  background: var(--surface);
+}
+
+table.consulting-table tr.highlight-row td {
+  background: var(--primary-soft);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+table.consulting-table th.num,
+table.consulting-table td.num {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+
+.nowrap-cell {
+  white-space: nowrap;
+}
+
+.editorial-media-split {
+  display: grid;
+  grid-template-columns: 0.85fr 1.15fr;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.editorial-media-card {
+  width: 100%;
+  aspect-ratio: var(--img-aspect, 1 / 1);
+  max-height: 54mm;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.editorial-media-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: var(--image-fit, cover);
+  object-position: var(--image-position, 50% 50%);
+  display: block;
+}
+
+.editorial-media-cap {
+  font-size: 7.2pt;
+  color: var(--ink-muted);
+  padding-top: 3px;
+}
+
+.cell-neg {
+  color: var(--negative);
+  font-weight: 700;
+}
+
+.cell-pos {
+  color: var(--positive);
+  font-weight: 700;
+}
+
+.pill-verdict {
+  display: inline-block;
+  font-size: 6.8pt;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.pill-verdict.bad { background: var(--negative-soft); color: var(--negative); border: 1px solid #F5C2C7; }
+.pill-verdict.warn { background: #FEF3C7; color: #92400E; border: 1px solid #FDE68A; }
+.pill-verdict.good { background: var(--primary-soft); color: var(--positive); border: 1px solid #BBF7D0; }
+
+.table-foot {
+  font-size: 7pt;
+  color: var(--ink-muted);
+  margin-top: 3px;
+}
+
+.flow-stages {
+  display: grid;
+  grid-template-columns: repeat(var(--stage-count, 4), 1fr);
+  gap: 7px;
+}
+
+.flow-stage {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 2.5px solid var(--primary);
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-size: 7.6pt;
+}
+
+.flow-stage-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 2px;
+}
+
+.flow-stage-metric {
+  font-family: var(--font-mono);
+  font-size: 7.4pt;
+  font-weight: 700;
+  color: var(--primary);
+  margin-bottom: 2px;
+}
+
+.icon-inline {
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+sup.cite a {
+  font-family: var(--font-mono);
+  font-size: 6.6pt;
+  color: var(--primary);
+  text-decoration: none;
+  font-weight: 700;
+}
+
+/* Per-Page Bottom Source & Page Number Bar */
+.bento-footer {
+  margin-top: auto;
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 7pt;
+  color: var(--ink-muted);
+}
+
+.bento-footer-page {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+}
+
+.ref-compact-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 12px;
+  font-size: 7.2pt;
+  line-height: 1.38;
+  list-style: none;
+}
+
+.ref-compact-grid a {
+  color: var(--secondary);
+  text-decoration: none;
+  word-break: break-all;
+}

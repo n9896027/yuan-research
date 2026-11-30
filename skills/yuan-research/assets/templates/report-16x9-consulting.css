@@ -1,0 +1,193 @@
+/* Yuan-Research Master Stylesheet · 16:9 Consulting Deck-Report (297mm x 167.06mm) */
+@page {
+  size: 297mm 167.06mm;
+  margin: 0;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+html {
+  font-size: 9.5pt;
+  text-autospace: normal;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  line-height: 1.52;
+}
+
+.deck-slide {
+  width: 297mm;
+  height: 167.06mm;
+  padding: 11mm 14mm 10mm 14mm;
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  page-break-after: always;
+  break-after: page;
+  overflow: hidden;
+  position: relative;
+}
+
+.deck-slide.cover-slide {
+  padding: 15mm 18mm;
+  background: var(--ink);
+  color: #FFFFFF;
+}
+
+.deck-slide.cover-slide .cover-title {
+  color: #FFFFFF;
+  font-size: 28pt;
+  font-family: var(--font-display);
+  line-height: 1.18;
+  margin: 8mm 0 4mm 0;
+}
+
+.deck-slide.cover-slide .cover-subtitle {
+  color: #CBD5E1;
+  font-size: 12pt;
+  max-width: 75%;
+}
+
+.slide-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1.5px solid var(--rule-heavy);
+  padding-bottom: 5px;
+  font-family: var(--font-mono);
+  font-size: 7.8pt;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+}
+
+.slide-topbar b {
+  color: var(--primary);
+}
+
+.slide-action-title {
+  font-family: var(--font-display);
+  font-size: 15.5pt;
+  font-weight: 700;
+  line-height: 1.24;
+  color: var(--ink);
+  margin: 6px 0 8px 0;
+}
+
+.slide-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 0.92fr 1.08fr;
+  gap: 14px;
+  align-items: start;
+  overflow: hidden;
+}
+
+.slide-body.single-col {
+  grid-template-columns: 1fr;
+}
+
+.slide-takeaway {
+  background: var(--surface-alt);
+  border-left: 4px solid var(--primary);
+  padding: 6px 12px;
+  font-size: 8.8pt;
+  font-weight: 600;
+  color: var(--ink);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.slide-foot {
+  font-family: var(--font-mono);
+  font-size: 7.5pt;
+  color: var(--ink-muted);
+}
+
+.chart-block svg {
+  width: 100%;
+  max-height: 98mm;
+  height: auto;
+  display: block;
+}
+
+.icon-inline {
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  fill: none;
+}
+
+table.consulting-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 8.2pt;
+  border-top: 2px solid var(--rule-heavy);
+  border-bottom: 2px solid var(--rule-heavy);
+}
+
+table.consulting-table th {
+  background: var(--surface-alt);
+  padding: 5px 7px;
+  text-align: left;
+  border-bottom: 1px solid var(--rule-heavy);
+}
+
+table.consulting-table td {
+  padding: 4.5px 7px;
+  border-bottom: 1px solid var(--grid-line);
+}
+
+table.consulting-table th.num,
+table.consulting-table td.num {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+
+.callout-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 2), 1fr);
+  gap: 8px;
+}
+
+.callout-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--secondary);
+  padding: 8px 10px;
+  font-size: 8.4pt;
+}
+
+.flow-stages {
+  display: grid;
+  grid-template-columns: repeat(var(--stage-count, 4), 1fr);
+  gap: 8px;
+}
+
+.flow-stage {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--primary);
+  padding: 8px;
+  font-size: 8.2pt;
+}
+
+sup.cite a {
+  font-family: var(--font-mono);
+  font-size: 7pt;
+  color: var(--primary);
+  text-decoration: none;
+  font-weight: 700;
+}

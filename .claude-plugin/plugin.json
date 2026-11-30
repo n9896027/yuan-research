@@ -1,0 +1,11 @@
+{
+  "name": "yuan-research",
+  "version": "1.2.0",
+  "description": "Forensics-grade deep research, deterministic UE/P&L/VoC modeling, live URL audit, and publication-grade Bento/Editorial PDF report compiler.",
+  "author": {
+    "name": "Yuan"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/n9896027/yuan-research",
+  "skills": "./skills"
+}
