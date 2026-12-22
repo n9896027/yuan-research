@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -109,7 +110,7 @@ def check_workflow_hardening_and_privacy() -> list[str]:
             content = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
-        if path.suffix in {".md", ".css", ".yaml", ".svg"} and invalid_review(content):
+        if "tests" not in path.parts and path.suffix in {".md", ".css", ".yaml", ".json", ".svg", ".py", ".mjs"} and invalid_review(content):
             errs.append(f"Nonstandard review score in {path.relative_to(ROOT)}")
         pm = PRIVATE_PATH_RE.search(content)
         if pm:
@@ -159,6 +160,12 @@ def check_xss_and_svg_sanitization() -> list[str]:
 
 
 def main() -> int:
+    loader = unittest.TestLoader()
+    discovered = loader.discover(str(ROOT / "tests")).countTestCases()
+    if not discovered or loader.errors:
+        print("Repository check failed: empty or broken unittest discovery", file=sys.stderr)
+        return 1
+    print(f"  [OK] Discovered {discovered} unittest cases (execution reported separately)")
     errors = (
         check_files_and_links()
         + check_version_consistency()
@@ -173,7 +180,7 @@ def main() -> int:
     print("=== Repository Check PASSED ===")
     print("  [OK] Top-level structure, relative Markdown links, and plugin manifests verified")
     print("  [OK] GitHub Actions least-privilege & 40-char SHA pinning verified")
-    print("  [OK] Zero local machine path leakage & HTML/SVG XSS guards verified")
+    print("  [OK] Tracked paths, review formats and HTML/SVG guards verified")
     return 0
 
 
