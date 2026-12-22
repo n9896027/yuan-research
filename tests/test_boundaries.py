@@ -177,8 +177,10 @@ class PreflightTests(unittest.TestCase):
 
     def test_synthetic_patterns_never_echo(self):
         fragments = ["sk-proj-", "ghp_", "github_pat_", "glpat-", "xoxb-", "hf_", "AIza", "Bearer "]
+        # Generate header-only fixtures without embedding private-key markers in source.
+        headers = [" ".join(("-----BEGIN", kind, "PRIVATE", "KEY-----")) for kind in ("OPENSSH", "EC")]
         values = [prefix + "x" * 36 for prefix in fragments] + [
-            "AKIA" + "A" * 16, "-----BEGIN OPENSSH PRIVATE KEY-----", "-----BEGIN EC PRIVATE KEY-----",
+            "AKIA" + "A" * 16, *headers,
             "export DEMO_SETTING=synthetic", "DEMO_VARIABLE=synthetic", "api_key: synthetic",
             "/" + "Users/" + "示例/文档", "/" + "home/" + "demo/file", "C:" + "\\Users\\示例\\file"]
         for value in values:
@@ -188,6 +190,8 @@ class PreflightTests(unittest.TestCase):
                     preflight.scan_file_for_secrets(self.input)
                 self.assertEqual(caught.exception.code, 2)
                 self.assertNotIn(value, captured.getvalue())
+                if value in headers:
+                    self.assertIn("PEM_PRIVATE_KEY", captured.getvalue())
 
     def test_encoded_paths_and_json_escapes(self):
         for value in [r'{"note":"\u0073k-xxxxxxxxxxxxxxxxxxxxxxxx"}', "%2FUsers%2Fdemo%2Ffile",
