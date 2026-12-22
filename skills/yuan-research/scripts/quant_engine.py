@@ -15,78 +15,117 @@ Supported job types in input JSON (`{"jobs": [...]}`):
 from __future__ import annotations
 
 import argparse
+from functools import wraps
 import json
 import math
 import sys
 from pathlib import Path
 from typing import Any
 
+from numeric import check_finite, count, items, labels, number, rate, retained
 
+
+def checked_job(fn):
+    """Keep the same error and finite-result contract for library and CLI callers."""
+    @wraps(fn)
+    def checked(job):
+        try:
+            check_finite(job)
+            result = fn(job)
+            check_finite(result)
+            return result
+        except KeyError as exc:
+            raise ValueError(f"MISSING_FIELD: {exc}") from None
+        except (TypeError, AttributeError, IndexError):
+            raise ValueError(f"INVALID_STRUCTURE: {fn.__name__}") from None
+        except ArithmeticError:
+            raise ValueError(f"NUMERIC_RANGE: {fn.__name__}") from None
+    return checked
+
+
+def flag(obj: dict, key: str, default: bool = False) -> bool:
+    value = obj.get(key, default)
+    if type(value) is not bool:
+        raise ValueError(f"INVALID_BOOLEAN: {key}")
+    return value
+
+
+def return_rate(value: Any, field: str) -> float:
+    n = number(value, field)
+    if n <= -1:
+        raise ValueError(f"OUT_OF_RANGE: {field} must exceed -1")
+    return n
+
+
+@checked_job
 def job_cagr(job: dict[str, Any]) -> dict[str, Any]:
-    start = float(job["start_value"])
-    end = float(job["end_value"])
-    periods = float(job["periods"])
-    if start <= 0 or end <= 0 or periods <= 0:
-        raise ValueError(f"cagr job '{job.get('id')}' requires positive start_value, end_value, periods")
-    rate = (end / start) ** (1.0 / periods) - 1.0
+    start = number(job["start_value"], "start_value", positive=True)
+    end = number(job["end_value"], "end_value", positive=True)
+    periods = number(job["periods"], "periods", positive=True)
+    multiple = number(end / start, "multiple", positive=True)
+    rate = math.expm1(math.log(multiple) / periods)
     return {
         "cagr": round(rate, 6),
         "cagr_pct": round(rate * 100.0, 2),
         "absolute_change": round(end - start, 4),
-        "multiple": round(end / start, 3),
+        "multiple": round(multiple, 3),
     }
 
 
-def _eval_factors(factors: list[dict[str, Any]]) -> float:
-    val = 1.0
-    for f in factors:
-        val *= float(f["value"])
-    return val
+def _estimate(spec: dict) -> float:
+    if "value" in spec:
+        if "factors" in spec or "divisor" in spec:
+            raise ValueError("AMBIGUOUS_ESTIMATE: supply value or factors with divisor")
+        return number(spec["value"], "value", positive=True)
+    divisor = number(spec.get("divisor", 1), "divisor", positive=True)
+    product = math.prod(number(f["value"], "factor", positive=True)
+                        for f in items(spec["factors"], "factors"))
+    return number(product / divisor, "estimate", positive=True)
 
 
+@checked_job
 def job_market_sizing(job: dict[str, Any]) -> dict[str, Any]:
     rails: dict[str, float] = {}
     rail_notes: dict[str, str] = {}
     for rail_key in ("top_down", "bottom_up", "supply_side"):
-        spec = job.get(rail_key)
-        if spec is None:
+        if rail_key not in job:
             continue
-        if isinstance(spec, (int, float)):
-            rails[rail_key] = float(spec)
-        elif isinstance(spec, dict):
-            if "value" in spec:
-                rails[rail_key] = float(spec["value"])
-            elif "factors" in spec:
-                div = float(spec.get("divisor", 1.0))
-                rails[rail_key] = _eval_factors(spec["factors"]) / div
+        spec = job[rail_key]
+        if isinstance(spec, dict):
+            rails[rail_key] = _estimate(spec)
             if "note" in spec:
                 rail_notes[rail_key] = str(spec["note"])
+        else:
+            rails[rail_key] = number(spec, rail_key, positive=True)
     if len(rails) < 2:
         raise ValueError(f"market_sizing job '{job.get('id')}' requires at least 2 independent rails for triangulation")
 
     vals = list(rails.values())
-    mean_val = sum(vals) / len(vals)
-    max_div = (max(vals) - min(vals)) / mean_val if mean_val > 0 else 0.0
-    threshold = float(job.get("max_divergence", 0.25))
+    mean_val = math.fsum(vals) / len(vals)
+    max_div = (max(vals) - min(vals)) / mean_val
+    threshold = number(job.get("max_divergence", 0.25), "max_divergence", minimum=0)
     weights = job.get("weights", {})
-    if weights:
-        w_sum = sum(float(weights.get(k, 1.0)) for k in rails)
-        reconciled_tam = sum(v * float(weights.get(k, 1.0)) for k, v in rails.items()) / w_sum
-    else:
-        reconciled_tam = mean_val
+    if not isinstance(weights, dict) or weights.keys() - rails.keys():
+        raise ValueError("INVALID_WEIGHTS: unknown rail or invalid mapping")
+    w = {k: number(weights.get(k, 1), "weight", minimum=0) for k in rails}
+    w_sum = number(math.fsum(w.values()), "weight sum", positive=True)
+    reconciled_tam = number(math.fsum(v * w[k] for k, v in rails.items()) / w_sum,
+                            "tam", positive=True)
 
-    sam_ratio = float(job.get("sam_share_of_tam", 0.35))
+    sam_ratio = rate(job.get("sam_share_of_tam", 0.35), "sam_share_of_tam")
+    som_ratio = rate(job.get("som_share_of_sam", 0.08), "som_share_of_sam")
     som_bottom_up = job.get("som_bottom_up_value")
     sam = reconciled_tam * sam_ratio
-    som = float(som_bottom_up) if som_bottom_up is not None else sam * float(job.get("som_share_of_sam", 0.08))
+    som = (number(som_bottom_up, "som_bottom_up_value", minimum=0, maximum=sam)
+           if som_bottom_up is not None else sam * som_ratio)
 
     warnings: list[str] = []
     if max_div > threshold:
         warnings.append(
             f"TRIANGULATION_DIVERGENCE_HIGH: 独立测算轨道最大相对偏差 {max_div*100:.1f}% 超过阈值 {threshold*100:.0f}%，必须在正文披露口径差异并复核渗透率假设"
         )
-    if som_bottom_up is None and float(job.get("som_share_of_sam", 0.08)) >= 0.20:
-        warnings.append("SOM_AGGRESSIVE_WARNING: 未提供自下而上渠道产能支撑且 SOM/SAM >= 20%，存在“拍脑袋拿份额”风险")
+    if som_bottom_up is None and som_ratio >= 0.20:
+        warnings.append("SOM_AGGRESSIVE_WARNING: 未提供自下而上渠道产能支撑且 SOM/SAM >= 20%，份额假设缺乏依据")
 
     return {
         "rails": {k: round(v, 4) for k, v in rails.items()},
@@ -101,16 +140,17 @@ def job_market_sizing(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@checked_job
 def job_unit_economics(job: dict[str, Any]) -> dict[str, Any]:
-    rev_per_period = float(job["revenue_per_customer_period"])  # e.g. monthly ARPU or annual net AOV * freq
-    gross_margin = float(job["gross_margin"])  # 0..1
-    cac = float(job["cac"])
-    churn_rate = float(job["period_churn_rate"])  # per period (e.g. monthly or annual)
+    rev_per_period = number(job["revenue_per_customer_period"], "revenue_per_customer_period", positive=True)  # e.g. monthly ARPU or annual net AOV * freq
+    gross_margin = rate(job["gross_margin"], "gross_margin")  # 0..1
+    cac = number(job["cac"], "cac", positive=True)
+    churn_rate = rate(job["period_churn_rate"], "period_churn_rate")  # per period (e.g. monthly or annual)
     period_unit = job.get("period_unit", "month")
-    variable_fulfillment = float(job.get("variable_ops_rate", 0.0))
-    fixed_costs = float(job.get("fixed_costs_per_period", 0.0))
+    variable_fulfillment = rate(job.get("variable_ops_rate", 0.0), "variable_ops_rate")
+    fixed_costs = number(job.get("fixed_costs_per_period", 0.0), "fixed_costs_per_period", minimum=0)
 
-    if not (0 < gross_margin <= 1.0) or not (0 < churn_rate <= 1.0) or cac <= 0:
+    if not gross_margin or not churn_rate:
         raise ValueError(f"unit_economics job '{job.get('id')}' has invalid margin/churn/cac")
 
     contrib_margin_rate = gross_margin - variable_fulfillment
@@ -139,40 +179,48 @@ def job_unit_economics(job: dict[str, Any]) -> dict[str, Any]:
 
 
 def _dcf_ev(fcffs: list[float], wacc: float, g: float) -> tuple[float, float, float]:
-    if g >= wacc:
-        raise ValueError(f"Invalid Gordon Growth: terminal_growth ({g:.4f}) >= wacc ({wacc:.4f})")
-    pv_explicit = sum(cf / ((1.0 + wacc) ** (idx + 1)) for idx, cf in enumerate(fcffs))
-    terminal_cf = fcffs[-1] * (1.0 + g)
+    wacc = number(wacc, "wacc", positive=True)
+    g = return_rate(g, "terminal_growth")
+    if g >= wacc or math.isclose(wacc, g, rel_tol=1e-12):
+        raise ValueError("DCF_SPREAD: WACC must exceed terminal growth with a stable positive spread")
+    flows = [number(cf, "fcff") for cf in items(fcffs, "fcff_stream")]
+    pv_explicit = math.fsum(cf / (1.0 + wacc) ** year for year, cf in enumerate(flows, 1))
+    terminal_cf = flows[-1] * (1.0 + g)
     tv = terminal_cf / (wacc - g)
     pv_tv = tv / ((1.0 + wacc) ** len(fcffs))
-    ev = pv_explicit + pv_tv
-    tv_share = pv_tv / ev if ev != 0 else 0.0
+    ev = number(pv_explicit + pv_tv, "enterprise value")
+    if abs(ev) <= 1e-12 * max(abs(pv_explicit), abs(pv_tv)):
+        raise ValueError("DCF_ZERO_EV: terminal value share undefined")
+    tv_share = pv_tv / ev
     return ev, pv_explicit, tv_share
 
 
+@checked_job
 def job_dcf_sensitivity(job: dict[str, Any]) -> dict[str, Any]:
     if "fcff_stream" in job:
-        fcffs = [float(x) for x in job["fcff_stream"]]
+        fcffs = [number(x, "fcff") for x in items(job["fcff_stream"], "fcff_stream")]
     else:
-        rev = float(job["base_revenue"])
-        growths = [float(x) for x in job["growth_rates"]]
-        margins = [float(x) for x in job["ebit_margins"]]
-        tax = float(job.get("tax_rate", 0.20))
-        da_pct = float(job.get("da_pct_rev", 0.03))
-        capex_pct = float(job.get("capex_pct_rev", 0.04))
-        nwc_pct = float(job.get("delta_nwc_pct_rev", 0.02))
+        rev = number(job["base_revenue"], "base_revenue", positive=True)
+        growths = [return_rate(x, "growth") for x in items(job["growth_rates"], "growth_rates")]
+        margins = [number(x, "margin") for x in items(job["ebit_margins"], "ebit_margins")]
+        if len(growths) != len(margins):
+            raise ValueError("DCF_LENGTH: growth_rates and ebit_margins must align")
+        tax = rate(job.get("tax_rate", 0.20), "tax_rate")
+        da_pct = number(job.get("da_pct_rev", 0.03), "da_pct_rev", minimum=0)
+        capex_pct = number(job.get("capex_pct_rev", 0.04), "capex_pct_rev", minimum=0)
+        nwc_pct = number(job.get("delta_nwc_pct_rev", 0.02), "delta_nwc_pct_rev")
         fcffs = []
         for gr, mg in zip(growths, margins):
             rev = rev * (1.0 + gr)
             nopat = rev * mg * (1.0 - tax)
             cf = nopat + rev * da_pct - rev * capex_pct - rev * nwc_pct
-            fcffs.append(round(cf, 4))
+            fcffs.append(number(cf, "projected_fcff"))
 
-    base_wacc = float(job["base_wacc"])
-    base_g = float(job["base_terminal_growth"])
-    max_gdp_g = float(job.get("max_nominal_gdp_growth", 0.04))
-    net_debt = float(job.get("net_debt", 0.0))
-    shares = float(job.get("diluted_shares", 1.0))
+    base_wacc = number(job["base_wacc"], "base_wacc", positive=True)
+    base_g = return_rate(job["base_terminal_growth"], "base_terminal_growth")
+    max_gdp_g = number(job.get("max_nominal_gdp_growth", 0.04), "max_nominal_gdp_growth")
+    net_debt = number(job.get("net_debt", 0.0), "net_debt")
+    shares = number(job.get("diluted_shares", 1.0), "diluted_shares", positive=True)
 
     warnings: list[str] = []
     if base_g > max_gdp_g:
@@ -185,19 +233,19 @@ def job_dcf_sensitivity(job: dict[str, Any]) -> dict[str, Any]:
     base_eq = base_ev - net_debt
     base_per_share = base_eq / shares
 
-    wacc_grid = [float(x) for x in job.get("wacc_grid", [base_wacc - 0.02, base_wacc - 0.01, base_wacc, base_wacc + 0.01, base_wacc + 0.02])]
-    g_grid = [float(x) for x in job.get("terminal_growth_grid", [base_g - 0.01, base_g - 0.005, base_g, base_g + 0.005, base_g + 0.01])]
-
-    matrix: list[list[float | None]] = []
+    # Narrow only generated axes near the boundary. Never silently mask a supplied cell.
+    step = min(0.01, (base_wacc - base_g) / 4, base_wacc / 3, (1 + base_g) / 2)
+    offsets = range(-2, 3)
+    wacc_grid = items(job.get("wacc_grid", [base_wacc + i * step for i in offsets]), "wacc_grid")
+    g_grid = items(job.get("terminal_growth_grid", [base_g + i * step / 2 for i in offsets]), "terminal_growth_grid")
+    wacc_grid = [number(w, "wacc_grid", positive=True) for w in wacc_grid]
+    g_grid = [return_rate(g, "terminal_growth_grid") for g in g_grid]
+    matrix = []
     for w in wacc_grid:
-        row: list[float | None] = []
+        row = []
         for g in g_grid:
-            if g >= w - 0.002:
-                row.append(None)
-            else:
-                ev, _, _ = _dcf_ev(fcffs, w, g)
-                val = (ev - net_debt) / shares if shares != 1.0 else (ev - net_debt)
-                row.append(round(val, 2))
+            ev, _, _ = _dcf_ev(fcffs, w, g)
+            row.append(round((ev - net_debt) / shares, 2))
         matrix.append(row)
 
     return {
@@ -214,14 +262,15 @@ def job_dcf_sensitivity(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@checked_job
 def job_odi_opportunity(job: dict[str, Any]) -> dict[str, Any]:
-    items = []
-    for row in job["outcomes"]:
-        imp = float(row["importance"])
-        sat = float(row["satisfaction"])
+    ranked = []
+    for row in items(job["outcomes"], "outcomes"):
+        imp = number(row["importance"], "importance", minimum=1, maximum=10)
+        sat = number(row["satisfaction"], "satisfaction", minimum=1, maximum=10)
         opp = imp + max(imp - sat, 0.0)
         tier = "underserved_high_priority" if opp > 12.0 else ("appropriately_served" if opp >= 10.0 else "overserved_cut_cost")
-        items.append({
+        ranked.append({
             "outcome": row["outcome"],
             "importance": round(imp, 2),
             "satisfaction": round(sat, 2),
@@ -229,40 +278,47 @@ def job_odi_opportunity(job: dict[str, Any]) -> dict[str, Any]:
             "opportunity_score": round(opp, 2),
             "tier": tier,
         })
-    items.sort(key=lambda x: x["opportunity_score"], reverse=True)
-    return {"ranked_outcomes": items}
+    ranked.sort(key=lambda x: x["opportunity_score"], reverse=True)
+    return {"ranked_outcomes": ranked}
 
 
+@checked_job
 def job_brand_cep_metrics(job: dict[str, Any]) -> dict[str, Any]:
     """Compute Ehrenberg-Bass Mental Market Share (MMS), Mental Penetration (MPen), Network Size (NS) & ESoS."""
-    brands: list[str] = job["brands"]
-    # cep_links: dict[brand -> list[float]] where each entry is % of respondents (0..1) linking brand to CEP_j
-    cep_links: dict[str, list[float]] = job["cep_recall_rates"]
-    search_vols: dict[str, float] = job.get("search_volumes", {})
-    market_shares: dict[str, float] = job.get("current_market_shares", {})
+    brands = labels(job["brands"], "brands")
+    links = job["cep_recall_rates"]
+    volumes = job.get("search_volumes", {})
+    shares = job.get("current_market_shares", {})
+    explicit = job.get("explicit_mental_penetration", {})
+    if any(not isinstance(m, dict) or m.keys() - set(brands) for m in (links, volumes, shares, explicit)):
+        raise ValueError("CEP_MAPPING: expected brand-keyed mappings")
+    if "search_volumes" in job and set(volumes) != set(brands):
+        raise ValueError("CEP_SEARCH: volumes must cover the full comparison set")
     provenance = str(job.get("data_provenance", "heuristic_proxy"))
-    sample_n = job.get("sample_size_n")
+    sample_n = count(job["sample_size_n"], "sample_size_n") if "sample_size_n" in job else None
 
-    total_links_all = sum(sum(cep_links[b]) for b in brands)
-    total_search = sum(search_vols.values()) if search_vols else 0.0
+    recall = {b: [rate(p, "recall") for p in items(links[b], "cep_recall_rates")] for b in brands}
+    if len({len(row) for row in recall.values()}) != 1:
+        raise ValueError("CEP_SHAPE: inconsistent recall lengths")
+    total_links_all = number(math.fsum(map(math.fsum, recall.values())), "total links", positive=True)
+    search = {b: number(v, "search_volumes", minimum=0) for b, v in volumes.items()}
+    total_search = number(math.fsum(search.values()), "total search", positive=True) if search else None
 
     results = []
     for b in brands:
-        rates = [float(p) for p in cep_links[b]]
-        link_sum = sum(rates)
-        mms = link_sum / total_links_all if total_links_all > 0 else 0.0
-        # Independent-cue lower-bound approximation if raw respondent matrix isn't provided, or explicit mpen if supplied
-        explicit_mpen = job.get("explicit_mental_penetration", {}).get(b)
-        if explicit_mpen is not None:
-            mpen = float(explicit_mpen)
+        rates = recall[b]
+        link_sum = math.fsum(rates)
+        mms = link_sum / total_links_all
+        if b in explicit:
+            mpen = rate(explicit[b], "mental penetration")
+            if mpen < max(rates) or mpen > link_sum:
+                raise ValueError("CEP_PENETRATION: inconsistent with recall rates")
         else:
-            prob_none = 1.0
-            for p in rates:
-                prob_none *= max(0.0, 1.0 - min(p, 0.99))
-            mpen = 1.0 - prob_none
-        ns = link_sum / mpen if mpen > 1e-6 else 0.0
-        sos = (float(search_vols[b]) / total_search) if (total_search > 0 and b in search_vols) else None
-        som = float(market_shares[b]) if b in market_shares else None
+            # Probability of at least one independent cue, including rare and certain events.
+            mpen = 1.0 if 1 in rates else -math.expm1(math.fsum(math.log1p(-p) for p in rates))
+        ns = link_sum / number(mpen, "mental penetration", positive=True)
+        sos = search[b] / total_search if search else None
+        som = rate(shares[b], "current_market_shares") if b in shares else None
         esos = (sos - som) if (sos is not None and som is not None) else None
         results.append({
             "brand": b,
@@ -326,6 +382,8 @@ def _jacobi_eigen_symmetric(mat: list[list[float]], max_iter: int = 200, eps: fl
             v_ip, v_iq = v[i][p], v[i][q]
             v[i][p] = v_ip - s * (v_iq + tau * v_ip)
             v[i][q] = v_iq + s * (v_ip - tau * v_iq)
+    else:
+        raise ValueError("CA_NON_CONVERGENCE: Jacobi rotation limit exceeded")
     evals = [a[i][i] for i in range(n)]
     order = sorted(range(n), key=lambda idx: evals[idx], reverse=True)
     sorted_evals = [max(0.0, evals[idx]) for idx in order]
@@ -334,24 +392,27 @@ def _jacobi_eigen_symmetric(mat: list[list[float]], max_iter: int = 200, eps: fl
     return sorted_evals, sorted_vecs
 
 
+@checked_job
 def job_correspondence_ca(job: dict[str, Any]) -> dict[str, Any]:
     """Exact 2D Correspondence Analysis (CA) on Brand x Attribute contingency table."""
-    brands: list[str] = job["brands"]
-    attrs: list[str] = job["attributes"]
-    table: list[list[float]] = [[float(x) for x in row] for row in job["contingency_table"]]
+    brands = labels(job["brands"], "brands")
+    attrs = labels(job["attributes"], "attributes")
+    table = [[number(x, "count", minimum=0) for x in items(row, "row")]
+             for row in items(job["contingency_table"], "contingency_table")]
     n_r, n_c = len(brands), len(attrs)
-    grand_total = sum(sum(r) for r in table)
-    if grand_total <= 0 or n_r < 3 or n_c < 3:
-        raise ValueError("correspondence_ca requires >=3 brands, >=3 attributes, and positive counts")
-
+    if n_r < 3 or n_c < 3 or len(table) != n_r or any(len(r) != n_c for r in table):
+        raise ValueError("CA_SHAPE: expected matching rows and columns of at least 3 x 3")
+    grand_total = number(math.fsum(map(math.fsum, table)), "grand_total", positive=True)
     P = [[x / grand_total for x in r] for r in table]
-    r_mass = [sum(P[i]) for i in range(n_r)]
-    c_mass = [sum(P[i][j] for i in range(n_r)) for j in range(n_c)]
+    r_mass = list(map(math.fsum, P))
+    c_mass = list(map(math.fsum, zip(*P)))
+    if min(r_mass + c_mass) <= 0:
+        raise ValueError("CA_ZERO_MASS: empty row or column")
 
     # Standardized residuals S_ij = (P_ij - r_i * c_j) / sqrt(r_i * c_j)
     S = [
         [
-            (P[i][j] - r_mass[i] * c_mass[j]) / math.sqrt(max(r_mass[i] * c_mass[j], 1e-12))
+            (P[i][j] - r_mass[i] * c_mass[j]) / (math.sqrt(r_mass[i]) * math.sqrt(c_mass[j]))
             for j in range(n_c)
         ]
         for i in range(n_r)
@@ -361,10 +422,14 @@ def job_correspondence_ca(job: dict[str, Any]) -> dict[str, Any]:
         [sum(S[k][i] * S[k][j] for k in range(n_r)) for j in range(n_c)]
         for i in range(n_c)
     ]
-    evals, V = _jacobi_eigen_symmetric(sts)
-    total_inertia = sum(evals)
-    sigma1 = math.sqrt(evals[0]) if evals[0] > 0 else 1e-9
-    sigma2 = math.sqrt(evals[1]) if len(evals) > 1 and evals[1] > 0 else 1e-9
+    trace = math.fsum(sts[i][i] for i in range(n_c))
+    if trace <= 1e-14:
+        raise ValueError("CA_NO_INERTIA: no identifiable association")
+    evals, V = _jacobi_eigen_symmetric(sts, max_iter=max(200, 10 * n_c**2), eps=trace * 1e-13)
+    total_inertia = math.fsum(evals)
+    if evals[1] <= total_inertia * 1e-10:
+        raise ValueError("CA_RANK: two independent dimensions required")
+    sigma1, sigma2 = math.sqrt(evals[0]), math.sqrt(evals[1])
 
     # U = S * V / sigma
     U1 = [sum(S[i][j] * V[j][0] for j in range(n_c)) / sigma1 for i in range(n_r)]
@@ -373,7 +438,7 @@ def job_correspondence_ca(job: dict[str, Any]) -> dict[str, Any]:
     # Principal coordinates: F = D_r^{-1/2} U Sigma ; G = D_c^{-1/2} V Sigma
     brand_points = []
     for i, b in enumerate(brands):
-        inv_sqrt_r = 1.0 / math.sqrt(max(r_mass[i], 1e-12))
+        inv_sqrt_r = 1.0 / math.sqrt(r_mass[i])
         brand_points.append({
             "label": b,
             "kind": "brand",
@@ -383,7 +448,7 @@ def job_correspondence_ca(job: dict[str, Any]) -> dict[str, Any]:
         })
     attr_points = []
     for j, a_name in enumerate(attrs):
-        inv_sqrt_c = 1.0 / math.sqrt(max(c_mass[j], 1e-12))
+        inv_sqrt_c = 1.0 / math.sqrt(c_mass[j])
         attr_points.append({
             "label": a_name,
             "kind": "attribute",
@@ -392,10 +457,10 @@ def job_correspondence_ca(job: dict[str, Any]) -> dict[str, Any]:
             "mass": round(c_mass[j], 4),
         })
 
-    dim1_pct = (evals[0] / total_inertia * 100.0) if total_inertia > 0 else 0.0
-    dim2_pct = (evals[1] / total_inertia * 100.0) if total_inertia > 0 and len(evals) > 1 else 0.0
+    dim1_pct = evals[0] / total_inertia * 100.0
+    dim2_pct = evals[1] / total_inertia * 100.0
     provenance = str(job.get("data_provenance", "heuristic_proxy"))
-    sample_n = job.get("sample_size_n")
+    sample_n = count(job["sample_size_n"], "sample_size_n") if "sample_size_n" in job else None
     warnings: list[str] = []
     if provenance == "heuristic_proxy" or not sample_n:
         warnings.append(
@@ -407,7 +472,7 @@ def job_correspondence_ca(job: dict[str, Any]) -> dict[str, Any]:
         "methodology_label": (
             f"实证词频/问卷列联表 (N={sample_n})" if sample_n and provenance != "heuristic_proxy" else "公开口碑定性编码代理 (Heuristic VoC Proxy)"
         ),
-        "total_inertia": round(total_inertia, 5),
+        "total_inertia": total_inertia,
         "dim1_explained_pct": round(dim1_pct, 2),
         "dim2_explained_pct": round(dim2_pct, 2),
         "cumulative_2d_pct": round(dim1_pct + dim2_pct, 2),
@@ -417,13 +482,18 @@ def job_correspondence_ca(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@checked_job
 def job_voc_corpus_coding(job: dict[str, Any]) -> dict[str, Any]:
     """Deterministically build empirical Brand x Attribute contingency tables & CA coordinates from raw VoC reviews (JSON/CSV)."""
     import csv
 
-    records: list[dict[str, Any]] = list(job.get("records", []))
+    if not isinstance(job.get("records", []), list):
+        raise ValueError("VOC_RECORDS: expected list")
+    records = list(job.get("records", []))
     if job.get("records_path"):
         rpath = Path(job["records_path"]).expanduser().resolve()
+        if rpath.suffix.lower() not in (".json", ".csv") or rpath.name.startswith(".env"):
+            raise ValueError("VOC_FILE: expected JSON or CSV")
         if rpath.suffix.lower() == ".csv":
             with rpath.open("r", encoding="utf-8-sig") as f:
                 records.extend(list(csv.DictReader(f)))
@@ -435,9 +505,16 @@ def job_voc_corpus_coding(job: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"voc_corpus_coding job '{job.get('id')}' received 0 review records")
 
     attr_lexicon: dict[str, list[str]] = job["attribute_lexicon"]
-    attrs = list(attr_lexicon.keys())
-    brands: list[str] = job.get("brands") or sorted({str(r["brand"]).strip() for r in records if r.get("brand")})
-    smoothing = float(job.get("laplace_smoothing", 0.5))
+    attrs = labels(list(attr_lexicon), "attributes")
+    for attr in attrs:
+        labels(attr_lexicon[attr], "keywords")
+    for record in records:
+        for key in ("brand", "text"):
+            if not isinstance(record.get(key), str) or not record[key].strip():
+                raise ValueError(f"VOC_RECORD: missing or empty {key}")
+    observed = sorted({r["brand"].strip() for r in records})
+    brands = labels(job.get("brands", observed), "brands")
+    smoothing = number(job.get("laplace_smoothing", 0.5), "laplace_smoothing", minimum=0)
 
     brand_doc_counts = {b: 0 for b in brands}
     raw_counts = [[0 for _ in attrs] for _ in brands]
@@ -455,19 +532,22 @@ def job_voc_corpus_coding(job: dict[str, Any]) -> dict[str, Any]:
             if any(kw in txt for kw in kws):
                 raw_counts[bi][ai] += 1
 
+    if not all(brand_doc_counts.values()):
+        raise ValueError("VOC_EMPTY_BRAND: selected brand has no records")
     has_zero = any(c == 0 for row in raw_counts for c in row)
-    smoothed_table = [
-        [float(c) + (smoothing if has_zero else 0.0) for c in row]
-        for row in raw_counts
-    ]
     total_n = sum(brand_doc_counts.values())
-    ca_res = job_correspondence_ca({
+    ca_input = {
         "brands": brands,
         "attributes": attrs,
-        "contingency_table": smoothed_table,
+        "contingency_table": raw_counts,
         "data_provenance": "empirical_voc_corpus",
         "sample_size_n": total_n,
-    })
+    }
+    # Smoothing must not create missing evidence or a second dimension.
+    ca_res = job_correspondence_ca(ca_input)
+    if has_zero and smoothing:
+        ca_input["contingency_table"] = [[c + smoothing for c in row] for row in raw_counts]
+        ca_res = job_correspondence_ca(ca_input)
 
     warnings: list[str] = []
     if total_n < 60:
@@ -476,6 +556,7 @@ def job_voc_corpus_coding(job: dict[str, Any]) -> dict[str, Any]:
     return {
         "data_provenance": "empirical_voc_corpus",
         "sample_size_n": total_n,
+        "brands": brands,
         "brand_sample_counts": brand_doc_counts,
         "attributes": attrs,
         "raw_contingency_counts": raw_counts,
@@ -484,19 +565,18 @@ def job_voc_corpus_coding(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@checked_job
 def job_multi_anchor_triangulation(job: dict[str, Any]) -> dict[str, Any]:
     """Cross-verify private-company GMV/scale using 3-5 independent physical/operational anchors."""
     anchors_out = []
     verified_vals: list[float] = []
     warnings: list[str] = []
 
-    for anc in job["anchors"]:
-        if "value" in anc:
-            val = float(anc["value"])
-        else:
-            div = float(anc.get("divisor", 1.0))
-            val = _eval_factors(anc["factors"]) / div
-        stale = bool(anc.get("exclude_as_stale_outlier", False))
+    anchors = items(job["anchors"], "anchors")
+    labels([a.get("id", a["name"]) for a in anchors], "anchors")
+    for anc in anchors:
+        val = _estimate(anc)
+        stale = flag(anc, "exclude_as_stale_outlier")
         if not stale:
             verified_vals.append(val)
         anchors_out.append({
@@ -511,16 +591,16 @@ def job_multi_anchor_triangulation(job: dict[str, Any]) -> dict[str, Any]:
     if len(verified_vals) < 2:
         raise ValueError(f"multi_anchor_triangulation '{job.get('id')}' requires >=2 active anchors")
 
-    mean_v = sum(verified_vals) / len(verified_vals)
-    spread = (max(verified_vals) - min(verified_vals)) / mean_v if mean_v > 0 else 0.0
-    max_tol = float(job.get("max_spread", 0.22))
+    mean_v = math.fsum(verified_vals) / len(verified_vals)
+    spread = (max(verified_vals) - min(verified_vals)) / mean_v
+    max_tol = number(job.get("max_spread", 0.22), "max_spread", minimum=0)
     if spread > max_tol:
         warnings.append(
             f"ANCHOR_SPREAD_HIGH: 有效物理锚点间相对极差 {spread*100:.1f}% > {max_tol*100:.0f}%，需核查客单价或人效口径差异"
         )
 
-    conservative = round(min(verified_vals) * float(job.get("conservative_haircut", 0.90)), 2)
-    bull = round(max(verified_vals) * float(job.get("bull_uplift", 1.15)), 2)
+    conservative = round(min(verified_vals) * rate(job.get("conservative_haircut", 0.90), "conservative_haircut"), 2)
+    bull = round(max(verified_vals) * number(job.get("bull_uplift", 1.15), "bull_uplift", minimum=1), 2)
     return {
         "unit": job.get("unit", "万元 RMB"),
         "anchors": anchors_out,
@@ -534,59 +614,62 @@ def job_multi_anchor_triangulation(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@checked_job
 def job_channel_order_ue(job: dict[str, Any]) -> dict[str, Any]:
     """Full-cost per-order Unit Economics across Chinese/global channels (returns, KOL pure comm, overweight shipping, related-party markup)."""
     scenarios_out = []
     warnings: list[str] = []
 
-    for sc in job["scenarios"]:
-        price = float(sc["realized_price"])
-        ret_rate = float(sc.get("return_rate", 0.10))
+    for sc in items(job["scenarios"], "scenarios"):
+        price = number(sc["realized_price"], "realized_price", positive=True)
+        retention = retained(sc.get("return_rate", 0.10), "return_rate")
         bom = sc.get("bom_breakdown")
-        if isinstance(bom, dict):
-            odm_cogs = sum(float(v) for v in bom.values())
+        if "bom_breakdown" in sc:
+            if not isinstance(bom, dict) or not bom:
+                raise ValueError("INVALID_BOM: expected non-empty cost mapping")
+            odm_cogs = math.fsum(number(v, "bom cost", minimum=0) for v in bom.values())
         else:
-            odm_cogs = float(sc["odm_naked_cogs"])
+            odm_cogs = number(sc["odm_naked_cogs"], "odm_naked_cogs", minimum=0)
 
-        rel_markup = float(sc.get("related_party_markup", 0.0))
-        royalty = price * float(sc.get("royalty_pct", 0.0))
+        rel_markup = number(sc.get("related_party_markup", 0.0), "related_party_markup", minimum=0)
+        royalty = price * rate(sc.get("royalty_pct", 0.0), "royalty_pct")
         related_total = rel_markup + royalty
 
-        cma_tax = float(sc.get("cma_and_tax_diff", 0.0))
-        weight_kg = float(sc.get("parcel_weight_kg", 0.85))
+        cma_tax = number(sc.get("cma_and_tax_diff", 0.0), "cma_and_tax_diff", minimum=0)
+        weight_kg = number(sc.get("parcel_weight_kg", 0.85), "parcel_weight_kg", positive=True)
         if "fulfillment_shipping" in sc:
-            ship_base = float(sc["fulfillment_shipping"])
+            ship_base = number(sc["fulfillment_shipping"], "fulfillment_shipping", minimum=0)
         else:
             ship_base = 5.2 + max(0.0, math.ceil(weight_kg - 1.0)) * 3.2
         # Effective per-retained-order reverse shipping / return spoilage uplift
-        effective_ship = round(ship_base / max(1.0 - ret_rate, 0.2), 2) if sc.get("inflate_ship_by_returns", False) else ship_base
+        effective_ship = round(ship_base / retention, 2) if flag(sc, "inflate_ship_by_returns") else ship_base
 
         fulfill_gp = price - odm_cogs - related_total - cma_tax - effective_ship
-        fulfill_gm_pct = (fulfill_gp / price * 100.0) if price > 0 else 0.0
+        fulfill_gm_pct = (fulfill_gp / price * 100.0)
 
-        plat_fee = price * float(sc.get("platform_fee_pct", 0.02))
-        kol_comm = price * float(sc.get("kol_commission_pct", 0.0))
-        paid_ad = float(sc["paid_traffic_cost"]) if "paid_traffic_cost" in sc else price * float(sc.get("paid_traffic_pct", 0.0))
-        agency_fee = float(sc.get("agency_fixed_alloc", 0.0)) + price * float(sc.get("agency_revshare_pct", 0.0))
+        plat_fee = price * rate(sc.get("platform_fee_pct", 0.02), "platform_fee_pct")
+        kol_comm = price * rate(sc.get("kol_commission_pct", 0.0), "kol_commission_pct")
+        paid_ad = number(sc["paid_traffic_cost"], "paid_traffic_cost", minimum=0) if "paid_traffic_cost" in sc else price * rate(sc.get("paid_traffic_pct", 0.0), "paid_traffic_pct")
+        agency_fee = number(sc.get("agency_fixed_alloc", 0.0), "agency_fixed_alloc", minimum=0) + price * rate(sc.get("agency_revshare_pct", 0.0), "agency_revshare_pct")
 
         channel_deduct = plat_fee + kol_comm + paid_ad + agency_fee
         net_cm = fulfill_gp - channel_deduct
-        net_cm_pct = (net_cm / price * 100.0) if price > 0 else 0.0
-        total_cost_pct = ((price - net_cm) / price * 100.0) if price > 0 else 0.0
+        net_cm_pct = (net_cm / price * 100.0)
+        total_cost_pct = ((price - net_cm) / price * 100.0)
 
-        if net_cm < 0 and sc.get("is_baseline_proposal", False):
+        if flag(sc, "is_baseline_proposal") and net_cm < 0:
             warnings.append(
-                f"PROPOSAL_UE_NEGATIVE [{sc['name']}]: 每成交一单净亏 {net_cm:.2f} ({net_cm_pct:.1f}%)，边际贡献为负，放量即加速破产"
+                f"PROPOSAL_UE_NEGATIVE [{sc['name']}]: 每成交一单净亏 {net_cm:.2f} ({net_cm_pct:.1f}%)，边际贡献为负，扩大销量将增加经营亏损"
             )
-        if (related_total + agency_fee) / max(price, 1.0) > 0.12:
+        if (related_total + agency_fee) / price > 0.12:
             warnings.append(
-                f"RELATED_PARTY_DRAIN [{sc['name']}]: 关联供货加价/授权费/代运营抽成合计抽走 {(related_total + agency_fee)/price*100:.1f}% 实收净价"
+                f"RELATED_PARTY_DRAIN [{sc['name']}]: 关联供货加价/授权费/代运营抽成合计占 {(related_total + agency_fee)/price*100:.1f}% 实收净价"
             )
 
         scenarios_out.append({
             "name": sc["name"],
             "realized_price": round(price, 2),
-            "return_rate_pct": round(ret_rate * 100.0, 1),
+            "return_rate_pct": round((1 - retention) * 100.0, 1),
             "parcel_weight_kg": round(weight_kg, 2),
             "odm_naked_cogs": round(odm_cogs, 2),
             "related_party_and_royalty": round(related_total, 2),
@@ -598,7 +681,7 @@ def job_channel_order_ue(job: dict[str, Any]) -> dict[str, Any]:
             "kol_commission": round(kol_comm, 2),
             "paid_traffic_cost": round(paid_ad, 2),
             "agency_extract": round(agency_fee, 2),
-            "channel_tax_pct": round(channel_deduct / price * 100.0, 1) if price > 0 else 0.0,
+            "channel_tax_pct": round(channel_deduct / price * 100.0, 1),
             "net_cm": round(net_cm, 2),
             "net_cm_pct": round(net_cm_pct, 1),
             "total_cost_ratio_pct": round(total_cost_pct, 1),
@@ -607,36 +690,43 @@ def job_channel_order_ue(job: dict[str, Any]) -> dict[str, Any]:
     return {"currency": job.get("currency", "RMB"), "scenarios": scenarios_out, "warnings": warnings}
 
 
+@checked_job
 def job_rolling_pnl_tranche(job: dict[str, Any]) -> dict[str, Any]:
     """36-month multi-stage simulated P&L, Break-Even Point (BEP), and Tranche capital sufficiency audit."""
-    tax_rate = float(job.get("tax_rate", 0.20))
-    return_rate_display = float(job.get("front_gmv_return_rate", 0.10))
-    aov = float(job.get("net_aov", 150.0))
-    tranche_1 = float(job.get("tranche_1_capital", 0.0))
+    tax_rate = rate(job.get("tax_rate", 0.20), "tax_rate")
+    retention = retained(job.get("front_gmv_return_rate", 0.10), "front_gmv_return_rate")
+    aov = number(job.get("net_aov", 150.0), "net_aov", positive=True)
+    tranche_1 = number(job.get("tranche_1_capital", 0.0), "tranche_1_capital", minimum=0)
     periods_out = []
     cum_ebit = 0.0
     min_cum_cash = 0.0
 
-    for p in job["periods"]:
-        net_rev = float(p["net_revenue"])
-        front_gmv = net_rev / max(1.0 - return_rate_display, 0.2)
-        cogs = net_rev * float(p["cogs_pct"])
+    periods = items(job["periods"], "periods")
+    labels([p["id"] for p in periods], "period ids")
+    if not any(flag(p, "include_in_cash_curve", True) for p in periods):
+        raise ValueError("EMPTY_CASH_CURVE: include at least one period")
+    for p in periods:
+        net_rev = number(p["net_revenue"], "net_revenue", positive=True)
+        front_gmv = net_rev / retention
+        cogs_rate = rate(p["cogs_pct"], "cogs_pct")
+        cogs = net_rev * cogs_rate
         gp = net_rev - cogs
-        mkt = net_rev * float(p["channel_mkt_pct"])
+        mkt_rate = rate(p["channel_mkt_pct"], "channel_mkt_pct")
+        mkt = net_rev * mkt_rate
         net_cm = gp - mkt
-        opex = float(p["fixed_opex"])
+        opex = number(p["fixed_opex"], "fixed_opex", minimum=0)
         ebit = net_cm - opex
         net_inc = ebit * (1.0 - tax_rate) if ebit > 0 else ebit
-        hc = int(p.get("headcount", 0))
-        months = float(p.get("months", 12.0))
+        hc = count(p.get("headcount", 0), "headcount", 0)
+        months = count(p.get("months", 12), "months")
 
-        if p.get("include_in_cash_curve", True):
-            cum_ebit += ebit
+        if flag(p, "include_in_cash_curve", True):
+            cum_ebit = number(cum_ebit + ebit, "cumulative EBIT")
             min_cum_cash = min(min_cum_cash, cum_ebit)
 
-        cm_margin = (net_cm / net_rev) if net_rev > 0 else 0.0
+        cm_margin = (net_cm / net_rev)
         bep_rev = (opex / cm_margin) if cm_margin > 0 else None
-        bep_monthly_rev = (bep_rev / months) if bep_rev is not None and months > 0 else None
+        bep_monthly_rev = (bep_rev / months) if bep_rev is not None else None
 
         periods_out.append({
             "id": p["id"],
@@ -646,19 +736,19 @@ def job_rolling_pnl_tranche(job: dict[str, Any]) -> dict[str, Any]:
             "front_gmv_est": round(front_gmv, 1),
             "net_revenue": round(net_rev, 1),
             "cogs": round(-cogs, 1),
-            "cogs_pct": round(float(p["cogs_pct"]) * 100.0, 1),
+            "cogs_pct": round(cogs_rate * 100.0, 1),
             "gross_profit": round(gp, 1),
-            "gross_margin_pct": round(gp / net_rev * 100.0, 1) if net_rev > 0 else 0.0,
+            "gross_margin_pct": round(gp / net_rev * 100.0, 1),
             "channel_marketing": round(-mkt, 1),
-            "channel_mkt_pct": round(float(p["channel_mkt_pct"]) * 100.0, 1),
+            "channel_mkt_pct": round(mkt_rate * 100.0, 1),
             "net_cm": round(net_cm, 1),
             "net_cm_pct": round(cm_margin * 100.0, 1),
             "fixed_opex": round(-opex, 1),
-            "opex_pct": round(opex / net_rev * 100.0, 1) if net_rev > 0 else 0.0,
+            "opex_pct": round(opex / net_rev * 100.0, 1),
             "ebit": round(ebit, 1),
-            "ebit_margin_pct": round(ebit / net_rev * 100.0, 1) if net_rev > 0 else 0.0,
+            "ebit_margin_pct": round(ebit / net_rev * 100.0, 1),
             "net_income": round(net_inc, 1),
-            "net_margin_pct": round(net_inc / net_rev * 100.0, 1) if net_rev > 0 else 0.0,
+            "net_margin_pct": round(net_inc / net_rev * 100.0, 1),
             "bep_net_revenue": round(bep_rev, 1) if bep_rev is not None else None,
             "bep_monthly_revenue": round(bep_monthly_rev, 1) if bep_monthly_rev is not None else None,
             "bep_monthly_orders": round((bep_monthly_rev * 10000.0) / aov) if bep_monthly_rev is not None else None,
@@ -704,7 +794,9 @@ def main() -> None:
     results: dict[str, Any] = {}
     all_warnings: list[str] = []
 
-    for job in payload.get("jobs", []):
+    jobs = items(payload.get("jobs"), "jobs")
+    labels([job["id"] for job in jobs], "job ids")
+    for job in jobs:
         jid = job["id"]
         jtype = job["type"]
         if jtype not in DISPATCH:
@@ -717,11 +809,14 @@ def main() -> None:
     out_obj = {"status": "ok", "results": results, "warnings": all_warnings}
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(out_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    out_path.write_text(json.dumps(out_obj, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(f"Quant engine finished {len(results)} job(s) -> {out_path} ({len(all_warnings)} warning(s))")
     for w in all_warnings:
         print(f"  WARN: {w}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (KeyError, ValueError, OSError, AttributeError, TypeError) as exc:
+        sys.exit(f"QUANT_ERROR: {exc}")

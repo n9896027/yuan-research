@@ -29,8 +29,12 @@ import argparse
 import html
 import json
 import math
+import re
+import sys
 from pathlib import Path
 from typing import Any
+
+from numeric import check_finite, count, items, labels, number
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 THEMES = json.loads((SKILL_ROOT / "assets" / "themes" / "themes.json").read_text(encoding="utf-8"))
@@ -158,8 +162,7 @@ def fmt_num(v: float, decimals: int = 1, suffix: str = "") -> str:
 
 def nice_step(raw_step: float) -> float:
     """Heckbert nice-number step rounding onto {1, 2, 2.5, 5, 10} * 10^k."""
-    if raw_step <= 0:
-        return 1.0
+    raw_step = number(raw_step, "axis step", minimum=1e-300, maximum=1e307)
     exp = math.floor(math.log10(raw_step))
     base = 10.0 ** exp
     frac = raw_step / base
@@ -178,9 +181,14 @@ def nice_step(raw_step: float) -> float:
 
 def nice_axis_ticks(v_min: float, v_max: float, target_intervals: int = 4) -> tuple[float, float, list[float]]:
     """Compute human-friendly round axis bounds and tick marks covering [v_min, v_max]."""
-    if v_max <= v_min:
+    v_min, v_max = number(v_min), number(v_max)
+    if v_max < v_min:
+        raise ValueError("INVALID_AXIS: reversed bounds")
+    v_min = min(v_min, 0.0)
+    if v_max == v_min:
         v_max = v_min + 1.0
-    step = nice_step((v_max - v_min) / max(1, target_intervals))
+    span = number(v_max - v_min, "axis span", positive=True)
+    step = nice_step(span / count(target_intervals, "target_intervals"))
     n_min = math.floor(v_min / step + 1e-9) * step if v_min < 0 else 0.0
     n_max = math.ceil(v_max / step - 1e-9) * step
     # Keep tick count reasonable (4..6 intervals)
@@ -188,16 +196,18 @@ def nice_axis_ticks(v_min: float, v_max: float, target_intervals: int = 4) -> tu
         step = nice_step((v_max - v_min) / 4.0 * 1.25)
         n_min = math.floor(v_min / step + 1e-9) * step if v_min < 0 else 0.0
         n_max = math.ceil(v_max / step - 1e-9) * step
-    count = int(round((n_max - n_min) / step))
-    ticks = [n_min + i * step for i in range(count + 1)]
+    tick_count = int(round((n_max - n_min) / step))
+    ticks = [n_min + i * step for i in range(tick_count + 1)]
     return n_min, n_max, ticks
 
 
 def render_combo_bar_line(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     w, h = 720, 316
-    cats = spec["categories"]
-    bars = [float(x) for x in spec["bar_values"]]
-    line_vals = [float(x) if x is not None else None for x in spec.get("line_values", [])]
+    cats = items(spec["categories"], "categories")
+    bars = [number(x) for x in spec["bar_values"]]
+    line_vals = [number(x) if x is not None else None for x in spec.get("line_values", [])]
+    if len(bars) != len(cats) or (line_vals and len(line_vals) != len(cats)):
+        raise ValueError("CHART_SHAPE: category/value length mismatch")
     highlight_from = int(spec.get("highlight_from_index", len(cats) - 2))
     decimals = int(spec.get("decimals", 1))
     line_suffix = spec.get("line_suffix", "%")
@@ -295,7 +305,7 @@ def render_combo_bar_line(spec: dict[str, Any], theme: dict[str, Any]) -> str:
 
 def render_waterfall(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     w, h = 720, 290
-    steps = spec["steps"]  # [{"label": "...", "value": 100, "kind": "total"|"delta"}]
+    steps = items(spec["steps"], "steps")  # [{"label": "...", "value": 100, "kind": "total"|"delta"}]
     decimals = int(spec.get("decimals", 1))
     pad_l, pad_r, pad_t, pad_b = 50, 20, 28, 44
     pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
@@ -305,7 +315,7 @@ def render_waterfall(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     peaks = [0.0]
     for st in steps:
         kind = st.get("kind", "delta")
-        v = float(st["value"])
+        v = number(st["value"])
         if kind == "total":
             low, high = 0.0, v
             running = v
@@ -361,10 +371,10 @@ def render_waterfall(spec: dict[str, Any], theme: dict[str, Any]) -> str:
 
 def render_marimekko(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     w, h = 720, 305
-    columns = spec["columns"]  # [{"label": "...", "size": 45, "segments": [{"name": "...", "share": 50}]}]
+    columns = items(spec["columns"], "columns")  # [{"label": "...", "size": 45, "segments": [{"name": "...", "share": 50}]}]
     pad_l, pad_r, pad_t, pad_b = 42, 16, 26, 44
     pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
-    total_size = sum(float(c["size"]) for c in columns)
+    total_size = math.fsum(number(c["size"], "size", positive=True) for c in columns)
     palette = theme["series"]
 
     seg_names: list[str] = []
@@ -379,25 +389,25 @@ def render_marimekko(spec: dict[str, Any], theme: dict[str, Any]) -> str:
         gy = pad_t + ph - (ph * pct / 100.0)
         elems.append(f'<text x="{pad_l - 6}" y="{gy + 3.5:.1f}" text-anchor="end" class="ct-mono" font-size="9.5" fill="{theme["ink_muted"]}">{pct}%</text>')
 
-    cur_x = float(pad_l)
+    cur_x = number(pad_l)
     gap = 3.0
     usable_w = pw - gap * (len(columns) - 1)
     for col in columns:
-        cw = (float(col["size"]) / total_size) * usable_w
-        cur_y = float(pad_t)
-        seg_sum = sum(float(s["share"]) for s in col["segments"]) or 100.0
+        cw = (number(col["size"]) / total_size) * usable_w
+        cur_y = number(pad_t)
+        seg_sum = number(math.fsum(number(s["share"], "share", minimum=0) for s in col["segments"]), "total share", positive=True)
         for seg in col["segments"]:
-            sh = (float(seg["share"]) / seg_sum) * ph
+            sh = (number(seg["share"]) / seg_sum) * ph
             col_hex = color_map[seg["name"]]
             elems.append(f'<rect x="{cur_x:.1f}" y="{cur_y:.1f}" width="{cw:.1f}" height="{sh:.1f}" fill="{col_hex}" stroke="{theme["surface"]}" stroke-width="1.2"/>')
             txt_col = "#FFFFFF" if rel_luminance(col_hex) < 0.48 else theme["ink"]
             if cw >= 58 and sh >= 24:
                 elems.append(f'<text x="{cur_x + cw / 2:.1f}" y="{cur_y + sh / 2 - 1:.1f}" text-anchor="middle" class="ct-font" font-size="9.8" font-weight="600" fill="{txt_col}">{esc(seg["name"])}</text>')
-                elems.append(f'<text x="{cur_x + cw / 2:.1f}" y="{cur_y + sh / 2 + 11:.1f}" text-anchor="middle" class="ct-mono" font-size="9.5" fill="{txt_col}">{fmt_num(float(seg["share"]), 0, "%")}</text>')
+                elems.append(f'<text x="{cur_x + cw / 2:.1f}" y="{cur_y + sh / 2 + 11:.1f}" text-anchor="middle" class="ct-mono" font-size="9.5" fill="{txt_col}">{fmt_num(number(seg["share"]), 0, "%")}</text>')
             elif cw >= 36 and sh >= 16:
-                elems.append(f'<text x="{cur_x + cw / 2:.1f}" y="{cur_y + sh / 2 + 3.5:.1f}" text-anchor="middle" class="ct-mono" font-size="9" fill="{txt_col}">{fmt_num(float(seg["share"]), 0, "%")}</text>')
+                elems.append(f'<text x="{cur_x + cw / 2:.1f}" y="{cur_y + sh / 2 + 3.5:.1f}" text-anchor="middle" class="ct-mono" font-size="9" fill="{txt_col}">{fmt_num(number(seg["share"]), 0, "%")}</text>')
             cur_y += sh
-        elems.append(f'<text x="{cur_x + cw / 2:.1f}" y="{pad_t - 7}" text-anchor="middle" class="ct-mono" font-size="9.5" font-weight="600" fill="{theme["ink_secondary"]}">{fmt_num(float(col["size"]), 1)}{esc(spec.get("size_unit", ""))}</text>')
+        elems.append(f'<text x="{cur_x + cw / 2:.1f}" y="{pad_t - 7}" text-anchor="middle" class="ct-mono" font-size="9.5" font-weight="600" fill="{theme["ink_secondary"]}">{fmt_num(number(col["size"]), 1)}{esc(spec.get("size_unit", ""))}</text>')
         for li, ln in enumerate(wrap_lines(col["label"], max_units=max(4.0, cw / 11.0))):
             elems.append(f'<text x="{cur_x + cw / 2:.1f}" y="{pad_t + ph + 15 + li * 12:.1f}" text-anchor="middle" class="ct-font" font-size="9.8" fill="{theme["ink"]}">{esc(ln)}</text>')
         cur_x += cw + gap
@@ -406,11 +416,11 @@ def render_marimekko(spec: dict[str, Any], theme: dict[str, Any]) -> str:
 
 
 def render_tornado(spec: dict[str, Any], theme: dict[str, Any]) -> str:
-    base = float(spec["base_value"])
+    base = number(spec["base_value"])
     unit = spec.get("unit", "")
     drivers = sorted(
         spec["drivers"],
-        key=lambda d: abs(float(d["high_outcome"]) - float(d["low_outcome"])),
+        key=lambda d: abs(number(d["high_outcome"]) - number(d["low_outcome"])),
         reverse=True,
     )
     row_h = 34
@@ -419,7 +429,9 @@ def render_tornado(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     h = pad_t + pad_b + len(drivers) * row_h
     pw = w - pad_l - pad_r
 
-    vals = [base] + [float(d["low_outcome"]) for d in drivers] + [float(d["high_outcome"]) for d in drivers]
+    vals = [base] + [number(d["low_outcome"]) for d in drivers] + [number(d["high_outcome"]) for d in drivers]
+    if min(vals) == max(vals):
+        raise ValueError("CHART_RANGE: no spread in drivers")
     v_min = min(vals) - (max(vals) - min(vals)) * 0.14
     v_max = max(vals) + (max(vals) - min(vals)) * 0.14
 
@@ -432,7 +444,7 @@ def render_tornado(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     ]
     for idx, d in enumerate(drivers):
         cy = pad_t + idx * row_h + row_h / 2
-        lo, hi = float(d["low_outcome"]), float(d["high_outcome"])
+        lo, hi = number(d["low_outcome"]), number(d["high_outcome"])
         x_lo, x_hi = x_pos(lo), x_pos(hi)
         elems.append(f'<line x1="{pad_l}" y1="{cy:.1f}" x2="{pad_l + pw}" y2="{cy:.1f}" stroke="{theme["grid_line"]}" stroke-width="1"/>')
         elems.append(f'<text x="{pad_l - 10}" y="{cy + 4:.1f}" text-anchor="end" class="ct-font" font-size="10.5" fill="{theme["ink"]}">{esc(d["label"])}</text>')
@@ -452,7 +464,7 @@ def render_tornado(spec: dict[str, Any], theme: dict[str, Any]) -> str:
 
 
 def render_football_field(spec: dict[str, Any], theme: dict[str, Any]) -> str:
-    methods = spec["methods"]  # [{"label": "DCF (WACC 9%-11%)", "low": 18, "mid": 24, "high": 31}]
+    methods = items(spec["methods"], "methods")  # [{"label": "DCF (WACC 9%-11%)", "low": 18, "mid": 24, "high": 31}]
     unit = spec.get("unit", "")
     row_h = 38
     pad_l, pad_r, pad_t, pad_b = 195, 52, 28, 28
@@ -460,12 +472,12 @@ def render_football_field(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     h = pad_t + pad_b + len(methods) * row_h
     pw = w - pad_l - pad_r
 
-    all_v = [float(m["low"]) for m in methods] + [float(m["high"]) for m in methods]
+    all_v = [number(m["low"]) for m in methods] + [number(m["high"]) for m in methods]
     ref_v = spec.get("reference_value")
     if ref_v is not None:
-        all_v.append(float(ref_v))
-    v_min = min(all_v) * 0.85
-    v_max = max(all_v) * 1.12
+        all_v.append(number(ref_v))
+    pad = (max(all_v) - min(all_v) or 1) * 0.15
+    v_min, v_max = min(all_v) - pad, max(all_v) + pad
 
     def x_pos(v: float) -> float:
         return pad_l + ((v - v_min) / (v_max - v_min)) * pw
@@ -473,20 +485,20 @@ def render_football_field(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     elems: list[str] = []
     for idx, m in enumerate(methods):
         cy = pad_t + idx * row_h + row_h / 2
-        xl, xh = x_pos(float(m["low"])), x_pos(float(m["high"]))
-        xm = x_pos(float(m.get("mid", (float(m["low"]) + float(m["high"])) / 2)))
+        xl, xh = x_pos(number(m["low"])), x_pos(number(m["high"]))
+        xm = x_pos(number(m.get("mid", (number(m["low"]) + number(m["high"])) / 2)))
         col = theme["primary"] if idx == 0 else theme["secondary"]
         elems.append(f'<line x1="{pad_l}" y1="{cy:.1f}" x2="{pad_l + pw}" y2="{cy:.1f}" stroke="{theme["grid_line"]}" stroke-width="1"/>')
         elems.append(f'<text x="{pad_l - 12}" y="{cy + 4:.1f}" text-anchor="end" class="ct-font" font-size="10.5" fill="{theme["ink"]}">{esc(m["label"])}</text>')
         elems.append(f'<rect x="{xl:.1f}" y="{cy - 9:.1f}" width="{max(4.0, xh - xl):.1f}" height="18" fill="{col}" fill-opacity="0.22" stroke="{col}" stroke-width="1.5" rx="3"/>')
         elems.append(f'<polygon points="{xm:.1f},{cy - 6:.1f} {xm + 5:.1f},{cy:.1f} {xm:.1f},{cy + 6:.1f} {xm - 5:.1f},{cy:.1f}" fill="{col}"/>')
-        elems.append(f'<text x="{xl - 6:.1f}" y="{cy + 3.5:.1f}" text-anchor="end" class="ct-mono" font-size="9.5" fill="{theme["ink_secondary"]}">{fmt_num(float(m["low"]), 1, unit)}</text>')
-        elems.append(f'<text x="{xh + 6:.1f}" y="{cy + 3.5:.1f}" text-anchor="start" class="ct-mono" font-size="9.5" font-weight="600" fill="{theme["ink"]}">{fmt_num(float(m["high"]), 1, unit)}</text>')
+        elems.append(f'<text x="{xl - 6:.1f}" y="{cy + 3.5:.1f}" text-anchor="end" class="ct-mono" font-size="9.5" fill="{theme["ink_secondary"]}">{fmt_num(number(m["low"]), 1, unit)}</text>')
+        elems.append(f'<text x="{xh + 6:.1f}" y="{cy + 3.5:.1f}" text-anchor="start" class="ct-mono" font-size="9.5" font-weight="600" fill="{theme["ink"]}">{fmt_num(number(m["high"]), 1, unit)}</text>')
 
     if ref_v is not None:
-        rx = x_pos(float(ref_v))
+        rx = x_pos(number(ref_v))
         elems.append(f'<line x1="{rx:.1f}" y1="{pad_t - 8}" x2="{rx:.1f}" y2="{h - pad_b + 6}" stroke="{theme["primary"]}" stroke-width="1.6" stroke-dasharray="4 3"/>')
-        elems.append(f'<text x="{rx:.1f}" y="15" text-anchor="middle" class="ct-mono" font-size="10" font-weight="700" fill="{theme["primary"]}">{esc(spec.get("reference_label", "锚点"))}: {fmt_num(float(ref_v), 1, unit)}</text>')
+        elems.append(f'<text x="{rx:.1f}" y="15" text-anchor="middle" class="ct-mono" font-size="10" font-weight="700" fill="{theme["primary"]}">{esc(spec.get("reference_label", "锚点"))}: {fmt_num(number(ref_v), 1, unit)}</text>')
 
     return chart_shell(spec, theme, "".join(elems), width=760, canvas_h=h)
 
@@ -495,15 +507,15 @@ def render_quadrant_biplot(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     w, h = 720, 320
     pad_l, pad_r, pad_t, pad_b = 52, 28, 22, 36
     pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
-    pts = spec["points"]
-    xs = [float(p["x"]) for p in pts]
-    ys = [float(p["y"]) for p in pts]
+    pts = items(spec["points"], "points")
+    xs = [number(p["x"]) for p in pts]
+    ys = [number(p["y"]) for p in pts]
     span_x = max(max(abs(min(xs)), abs(max(xs))) * 1.25, 1.0)
     span_y = max(max(abs(min(ys)), abs(max(ys))) * 1.25, 1.0)
     x_min, x_max = (min(xs) - 0.15 * (max(xs) - min(xs) or 1), max(xs) + 0.18 * (max(xs) - min(xs) or 1)) if not spec.get("centered_origin", True) else (-span_x, span_x)
     y_min, y_max = (min(ys) - 0.15 * (max(ys) - min(ys) or 1), max(ys) + 0.18 * (max(ys) - min(ys) or 1)) if not spec.get("centered_origin", True) else (-span_y, span_y)
-    mid_x_val = float(spec.get("split_x", (x_min + x_max) / 2 if not spec.get("centered_origin", True) else 0.0))
-    mid_y_val = float(spec.get("split_y", (y_min + y_max) / 2 if not spec.get("centered_origin", True) else 0.0))
+    mid_x_val = number(spec.get("split_x", (x_min + x_max) / 2 if not spec.get("centered_origin", True) else 0.0))
+    mid_y_val = number(spec.get("split_y", (y_min + y_max) / 2 if not spec.get("centered_origin", True) else 0.0))
 
     def xp(v: float) -> float:
         return pad_l + ((v - x_min) / (x_max - x_min)) * pw
@@ -534,16 +546,16 @@ def render_quadrant_biplot(spec: dict[str, Any], theme: dict[str, Any]) -> str:
         (pad_l + pw - 6 - text_units(quads[3]) * 10.5, pad_t + ph - 20, pad_l + pw - 6, pad_t + ph - 4),
     ]
     for p in pts:
-        px, py = xp(float(p["x"])), yp(float(p["y"]))
+        px, py = xp(number(p["x"])), yp(number(p["y"]))
         kind = p.get("kind", "brand")
-        r = float(p.get("size", 7.0 if kind != "attribute" else 6.0))
+        r = number(p.get("size", 7.0 if kind != "attribute" else 6.0))
         pad_m = 4.5
         placed_boxes.append((px - r - pad_m, py - r - pad_m, px + r + pad_m, py + r + pad_m))
 
     for p in pts:
-        px, py = xp(float(p["x"])), yp(float(p["y"]))
+        px, py = xp(number(p["x"])), yp(number(p["y"]))
         kind = p.get("kind", "brand")
-        r = float(p.get("size", 7.0 if kind != "attribute" else 5.0))
+        r = number(p.get("size", 7.0 if kind != "attribute" else 5.0))
         highlight = bool(p.get("highlight", False))
         if kind == "attribute":
             elems.append(f'<polygon points="{px:.1f},{py - 5.0:.1f} {px + 5.0:.1f},{py + 4.0:.1f} {px - 5.0:.1f},{py + 4.0:.1f}" fill="{theme["tertiary"]}"/>')
@@ -573,7 +585,7 @@ def render_quadrant_biplot(spec: dict[str, Any], theme: dict[str, Any]) -> str:
             (-r - 18.0, 10.0, "end"),
         ]
         best_cand = candidates[0]
-        best_penalty = float("inf")
+        best_penalty = math.inf
         for idx_c, (dx, dy, anc) in enumerate(candidates):
             tx = px + dx
             ty = py + dy
@@ -616,8 +628,8 @@ def render_quadrant_biplot(spec: dict[str, Any], theme: dict[str, Any]) -> str:
 
 def render_sankey(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     w, h = 720, 290
-    stages: list[list[dict[str, Any]]] = spec["stages"]
-    links: list[dict[str, Any]] = spec["links"]
+    stages: list[list[dict[str, Any]]] = items(spec["stages"], "stages")
+    links: list[dict[str, Any]] = items(spec["links"], "links")
     pad_l, pad_r, pad_t, pad_b = 16, 16, 20, 16
     pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
     node_w = 16.0
@@ -626,20 +638,20 @@ def render_sankey(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     node_box: dict[str, dict[str, float]] = {}
     palette = theme["series"]
     for s_idx, col in enumerate(stages):
-        tot = sum(float(n["value"]) for n in col)
+        tot = math.fsum(number(n["value"], "node", positive=True) for n in items(col, "stage"))
         gap = 14.0
         usable_h = ph - gap * max(0, len(col) - 1)
-        cy = float(pad_t)
+        cy = number(pad_t)
         for n_idx, n in enumerate(col):
-            nh = max(12.0, (float(n["value"]) / tot) * usable_h)
+            nh = max(12.0, (number(n["value"]) / tot) * usable_h)
             col_hex = n.get("color") or palette[(s_idx * 2 + n_idx) % len(palette)]
-            node_box[n["id"]] = {"x": stage_x[s_idx], "y": cy, "h": nh, "val": float(n["value"]), "out_off": 0.0, "in_off": 0.0, "color": col_hex, "label": n["label"], "stage": s_idx}
+            node_box[n["id"]] = {"x": stage_x[s_idx], "y": cy, "h": nh, "val": number(n["value"]), "out_off": 0.0, "in_off": 0.0, "color": col_hex, "label": n["label"], "stage": s_idx}
             cy += nh + gap
 
     elems: list[str] = []
     for lk in links:
         src, dst = node_box[lk["source"]], node_box[lk["target"]]
-        v = float(lk["value"])
+        v = number(lk["value"], "link", minimum=0)
         sh = (v / src["val"]) * src["h"]
         dh = (v / dst["val"]) * dst["h"]
         y0 = src["y"] + src["out_off"]
@@ -671,9 +683,9 @@ def render_slopegraph(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     x1, x2 = 190.0, 530.0
     pad_t, pad_b = 34.0, 20.0
     ph = h - pad_t - pad_b
-    series = spec["series"]
+    series = items(spec["series"], "series")
     unit = spec.get("unit", "%")
-    all_v = [float(s["start"]) for s in series] + [float(s["end"]) for s in series]
+    all_v = [number(s["start"]) for s in series] + [number(s["end"]) for s in series]
     v_min, v_max = min(all_v) * 0.85, max(all_v) * 1.1
 
     def yp(v: float) -> float:
@@ -686,29 +698,31 @@ def render_slopegraph(spec: dict[str, Any], theme: dict[str, Any]) -> str:
         f'<text x="{x2}" y="18" text-anchor="middle" class="ct-mono" font-size="11" font-weight="700" fill="{theme["ink"]}">{esc(spec["right_period"])}</text>',
     ]
     for s in series:
-        y1, y2 = yp(float(s["start"])), yp(float(s["end"]))
+        y1, y2 = yp(number(s["start"])), yp(number(s["end"]))
         hi = bool(s.get("highlight", False))
         col = theme["primary"] if hi else theme["ink_muted"]
         sw = "2.6" if hi else "1.4"
         elems.append(f'<line x1="{x1}" y1="{y1:.1f}" x2="{x2}" y2="{y2:.1f}" stroke="{col}" stroke-width="{sw}"/>')
         elems.append(f'<circle cx="{x1}" cy="{y1:.1f}" r="3.5" fill="{col}"/>')
         elems.append(f'<circle cx="{x2}" cy="{y2:.1f}" r="3.5" fill="{col}"/>')
-        elems.append(f'<text x="{x1 - 10}" y="{y1 + 3.5:.1f}" text-anchor="end" class="ct-font" font-size="10.2" font-weight="{"700" if hi else "500"}" fill="{col if hi else theme["ink_secondary"]}">{esc(s["name"])} · {fmt_num(float(s["start"]), 1, unit)}</text>')
-        elems.append(f'<text x="{x2 + 10}" y="{y2 + 3.5:.1f}" text-anchor="start" class="ct-font" font-size="10.2" font-weight="{"700" if hi else "500"}" fill="{col if hi else theme["ink_secondary"]}">{fmt_num(float(s["end"]), 1, unit)} · {esc(s["name"])}</text>')
+        elems.append(f'<text x="{x1 - 10}" y="{y1 + 3.5:.1f}" text-anchor="end" class="ct-font" font-size="10.2" font-weight="{"700" if hi else "500"}" fill="{col if hi else theme["ink_secondary"]}">{esc(s["name"])} · {fmt_num(number(s["start"]), 1, unit)}</text>')
+        elems.append(f'<text x="{x2 + 10}" y="{y2 + 3.5:.1f}" text-anchor="start" class="ct-font" font-size="10.2" font-weight="{"700" if hi else "500"}" fill="{col if hi else theme["ink_secondary"]}">{fmt_num(number(s["end"]), 1, unit)} · {esc(s["name"])}</text>')
 
     return chart_shell(spec, theme, "".join(elems), width=760, canvas_h=h)
 
 
 def render_small_multiples(spec: dict[str, Any], theme: dict[str, Any]) -> str:
-    cats = spec["categories"]
-    panels = spec["panels"]  # [{"name": "...", "values": [...]}]
+    cats = items(spec["categories"], "categories")
+    panels = items(spec["panels"], "panels")  # [{"name": "...", "values": [...]}]
+    if any(len(p["values"]) != len(cats) for p in panels):
+        raise ValueError("CHART_SHAPE: panel length mismatch")
     cols = min(3, len(panels))
     rows = math.ceil(len(panels) / cols)
     cell_w = 700 / cols
     cell_h = 128
     h = rows * cell_h + 10
-    all_v = [float(v) for p in panels for v in p["values"]]
-    v_min, v_max = min(0.0, min(all_v)), max(all_v) * 1.15 or 1.0
+    all_v = [number(v) for p in panels for v in p["values"]]
+    v_min, v_max = min(0.0, min(all_v)), max(0.0, max(all_v)) * 1.15 or 1.0
     unit = spec.get("unit", "")
 
     elems: list[str] = []
@@ -728,14 +742,14 @@ def render_small_multiples(spec: dict[str, Any], theme: dict[str, Any]) -> str:
         for peer in panels:
             if peer["name"] == focal["name"]:
                 continue
-            pts_str = " ".join(f"{pt(i, float(v))[0]:.1f},{pt(i, float(v))[1]:.1f}" for i, v in enumerate(peer["values"]))
+            pts_str = " ".join(f"{pt(i, number(v))[0]:.1f},{pt(i, number(v))[1]:.1f}" for i, v in enumerate(peer["values"]))
             elems.append(f'<polyline points="{pts_str}" fill="none" stroke="{theme["border"]}" stroke-width="1.2"/>')
 
-        f_pts = [pt(i, float(v)) for i, v in enumerate(focal["values"])]
+        f_pts = [pt(i, number(v)) for i, v in enumerate(focal["values"])]
         f_str = " ".join(f"{px:.1f},{py:.1f}" for px, py in f_pts)
         elems.append(f'<polyline points="{f_str}" fill="none" stroke="{theme["primary"]}" stroke-width="2.3"/>')
         elems.append(f'<circle cx="{f_pts[-1][0]:.1f}" cy="{f_pts[-1][1]:.1f}" r="3.2" fill="{theme["primary"]}"/>')
-        elems.append(f'<text x="{ox + cell_w - 14:.1f}" y="{oy + 16:.1f}" text-anchor="end" class="ct-mono" font-size="10.5" font-weight="700" fill="{theme["primary"]}">{fmt_num(float(focal["values"][-1]), 1, unit)}</text>')
+        elems.append(f'<text x="{ox + cell_w - 14:.1f}" y="{oy + 16:.1f}" text-anchor="end" class="ct-mono" font-size="10.5" font-weight="700" fill="{theme["primary"]}">{fmt_num(number(focal["values"][-1]), 1, unit)}</text>')
         elems.append(f'<text x="{ox + 10:.1f}" y="{oy + cell_h - 15:.1f}" class="ct-mono" font-size="8.8" fill="{theme["ink_muted"]}">{esc(cats[0])}</text>')
         elems.append(f'<text x="{ox + 10 + pw:.1f}" y="{oy + cell_h - 15:.1f}" text-anchor="end" class="ct-mono" font-size="8.8" fill="{theme["ink_muted"]}">{esc(cats[-1])}</text>')
 
@@ -743,9 +757,9 @@ def render_small_multiples(spec: dict[str, Any], theme: dict[str, Any]) -> str:
 
 
 def render_heatmap_matrix(spec: dict[str, Any], theme: dict[str, Any]) -> str:
-    rows = spec["row_labels"]
-    cols = spec["col_labels"]
-    mat = spec["matrix"]
+    rows = items(spec["row_labels"], "row_labels")
+    cols = items(spec["col_labels"], "col_labels")
+    mat = items(spec["matrix"], "matrix")
     unit = spec.get("unit", "")
     decimals = int(spec.get("decimals", 1))
     highlight_rc = tuple(spec.get("highlight_cell", [-1, -1]))
@@ -756,7 +770,9 @@ def render_heatmap_matrix(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     rh = 32.0
     h = int(pad_t + len(rows) * rh + 16)
 
-    flat = [float(v) for r in mat for v in r if v is not None]
+    flat = [number(v) for r in mat for v in r if v is not None]
+    if not flat or len(mat) != len(rows) or any(len(r) != len(cols) for r in mat):
+        raise ValueError("CHART_SHAPE: empty or misaligned heatmap")
     vmin, vmax = min(flat), max(flat)
     elems: list[str] = []
 
@@ -775,19 +791,19 @@ def render_heatmap_matrix(spec: dict[str, Any], theme: dict[str, Any]) -> str:
                 elems.append(f'<rect x="{cx + 1.5:.1f}" y="{ry + 1.5:.1f}" width="{cw - 3:.1f}" height="{rh - 3:.1f}" fill="{theme["surface_alt"]}" rx="3"/>')
                 elems.append(f'<text x="{cx + cw / 2:.1f}" y="{ry + rh / 2 + 4:.1f}" text-anchor="middle" class="ct-mono" font-size="10" fill="{theme["ink_muted"]}">N/A</text>')
                 continue
-            t = (float(val) - vmin) / (vmax - vmin) if vmax > vmin else 0.5
+            t = (number(val) - vmin) / (vmax - vmin) if vmax > vmin else 0.5
             bg = mix_hex(theme["surface_alt"], theme["secondary"], 0.12 + 0.80 * t)
             fg = "#FFFFFF" if rel_luminance(bg) < 0.48 else theme["ink"]
             is_hi = (i, j) == highlight_rc
             stroke = f'stroke="{theme["primary"]}" stroke-width="2.4"' if is_hi else ""
             elems.append(f'<rect x="{cx + 1.5:.1f}" y="{ry + 1.5:.1f}" width="{cw - 3:.1f}" height="{rh - 3:.1f}" fill="{bg}" {stroke} rx="3"/>')
-            elems.append(f'<text x="{cx + cw / 2:.1f}" y="{ry + rh / 2 + 4:.1f}" text-anchor="middle" class="ct-mono" font-size="10.2" font-weight="{"700" if is_hi else "500"}" fill="{fg}">{fmt_num(float(val), decimals, unit)}</text>')
+            elems.append(f'<text x="{cx + cw / 2:.1f}" y="{ry + rh / 2 + 4:.1f}" text-anchor="middle" class="ct-mono" font-size="10.2" font-weight="{"700" if is_hi else "500"}" fill="{fg}">{fmt_num(number(val), decimals, unit)}</text>')
 
     return chart_shell(spec, theme, "".join(elems), width=760, canvas_h=h)
 
 
 def render_odi_opportunity(spec: dict[str, Any], theme: dict[str, Any]) -> str:
-    outcomes = spec["outcomes"]
+    outcomes = items(spec["outcomes"], "outcomes")
     row_h = 34
     pad_l, pad_r, pad_t, pad_b = 225, 86, 28, 22
     w = 720
@@ -807,8 +823,8 @@ def render_odi_opportunity(spec: dict[str, Any], theme: dict[str, Any]) -> str:
 
     for idx, item in enumerate(outcomes):
         cy = pad_t + idx * row_h + row_h / 2
-        imp, sat = float(item["importance"]), float(item["satisfaction"])
-        opp = float(item.get("opportunity_score", imp + max(imp - sat, 0.0)))
+        imp, sat = number(item["importance"]), number(item["satisfaction"])
+        opp = number(item.get("opportunity_score", imp + max(imp - sat, 0.0)))
         x_sat, x_imp = xp(sat), xp(imp)
         hi = opp > 12.0
         col = theme["primary"] if hi else theme["ink_muted"]
@@ -828,7 +844,7 @@ def render_odi_opportunity(spec: dict[str, Any], theme: dict[str, Any]) -> str:
 
 
 def render_kpi_strip(spec: dict[str, Any], theme: dict[str, Any]) -> str:
-    kpis = spec["kpis"]
+    kpis = items(spec["kpis"], "kpis")
     w, h = 760, 128
     gap = 12
     cw = (w - gap * (len(kpis) - 1)) / len(kpis)
@@ -844,7 +860,7 @@ def render_kpi_strip(spec: dict[str, Any], theme: dict[str, Any]) -> str:
         if delta:
             d_col = theme["negative"] if delta.startswith("-") else theme["positive"]
             parts.append(f'<text x="{ox + 14:.1f}" y="76" class="ct-mono" font-size="10" font-weight="600" fill="{d_col}">{esc(delta)}</text>')
-        spark = [float(v) for v in k.get("sparkline", [])]
+        spark = [number(v) for v in k.get("sparkline", [])]
         if len(spark) >= 2:
             smin, smax = min(spark), max(spark)
             sx0, sy0, sw_s, sh_s = ox + 14, 88, cw - 28, 26
@@ -863,7 +879,7 @@ def render_kpi_strip(spec: dict[str, Any], theme: dict[str, Any]) -> str:
 
 def render_stacked_100_bar(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     """Horizontal stacked cost/UE breakdown bars (supports >100% loss bars with 100% breakeven line)."""
-    bars = spec["bars"]  # [{"label": "...", "segments": [{"name": "...", "value": 45, "tone": "cost|fee|profit|loss"}], "end_note": "..."}]
+    bars = items(spec["bars"], "bars")  # [{"label": "...", "segments": [{"name": "...", "value": 45, "tone": "cost|fee|profit|loss"}], "end_note": "..."}]
     compact = bool(spec.get("compact", False))
     w = 728
     row_h = 32 if compact else 36
@@ -884,7 +900,7 @@ def render_stacked_100_bar(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     legend_seen: list[tuple[str, str]] = []
     for b in bars:
         for s_i, seg in enumerate(b["segments"]):
-            if abs(float(seg["value"])) <= 0.05:
+            if abs(number(seg["value"])) <= 0.05:
                 continue
             col = seg.get("color") or tone_colors.get(seg.get("tone", ""), palette[s_i % len(palette)])
             if (seg["name"], col) not in legend_seen and len(legend_seen) < 8:
@@ -905,7 +921,7 @@ def render_stacked_100_bar(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     h = pad_t + pad_b + len(bars) * row_h
     pw = w - pad_l - pad_r
 
-    totals = [sum(abs(float(s["value"])) for s in b["segments"]) for b in bars]
+    totals = [sum(abs(number(s["value"])) for s in b["segments"]) for b in bars]
     max_x = max(100.0, max(totals) * 1.04)
 
     def x_len(v: float) -> float:
@@ -921,9 +937,9 @@ def render_stacked_100_bar(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     for idx, b in enumerate(bars):
         cy = pad_t + idx * row_h + row_h / 2
         elems.append(f'<text x="{pad_l - 8}" y="{cy + 3.8:.1f}" text-anchor="end" class="ct-font" font-size="9.8" font-weight="600" fill="{theme["ink"]}">{esc(b["label"])}</text>')
-        cur_x = float(pad_l)
+        cur_x = number(pad_l)
         for s_i, seg in enumerate(b["segments"]):
-            sv = abs(float(seg["value"]))
+            sv = abs(number(seg["value"]))
             if sv <= 0.05:
                 continue
             sw = max(2.0, x_len(sv))
@@ -972,7 +988,14 @@ def render_single(spec: dict[str, Any], theme_name: str = "economist") -> str:
     ctype = spec["chart_type"]
     if ctype not in RENDERERS:
         raise ValueError(f"Unsupported chart_type '{ctype}'. Choose from: {', '.join(RENDERERS)}")
-    return RENDERERS[ctype](spec, theme)
+    check_finite(spec)
+    try:
+        svg = RENDERERS[ctype](spec, theme)
+    except (ArithmeticError, TypeError, AttributeError, KeyError, IndexError):
+        raise ValueError(f"CHART_DATA: invalid structure or numeric range for {ctype}") from None
+    if re.search(r'(?i)(?:[=" ,>])-?(?:nan|inf(?:inity)?)(?=[" ,<])', svg):
+        raise ValueError("NON_FINITE: chart result")
+    return svg
 
 
 def main() -> None:
@@ -986,7 +1009,8 @@ def main() -> None:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    charts = payload.get("charts", [])
+    charts = items(payload.get("charts"), "charts")
+    labels([ch["id"] for ch in charts], "chart ids")
     for ch in charts:
         cid = ch["id"]
         svg = render_single(ch, args.theme)
@@ -995,4 +1019,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+        sys.exit(f"CHART_ERROR: {exc}")
