@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from preflight import scan_file_for_secrets
+from review_scores import require_review_format
 from url_guard import parse_url
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -28,7 +29,7 @@ BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 RED_RE = re.compile(r"!!([^!]+)!!")
 GREEN_RE = re.compile(r"\+\+([^+]+)\+\+")
 CODE_RE = re.compile(r"`([^`]+)`")
-BADGE_BAD_RE = re.compile(r"^(一票否决[^\s]*|致命伪命题|财务死结|高危[^\s]*|极高[^\s]*)")
+BADGE_BAD_RE = re.compile(r"^(一票否决[^\s]*|假设不成立|财务不可行|高危[^\s]*|极高[^\s]*)")
 BADGE_WARN_RE = re.compile(r"^(严重错配|判断失真|名实错位|脱离价格锚|杠杆高估[^\s]*|中高|中)")
 PROMPT_LEAK_RE = re.compile(
     r"(?i)\b(zero\s*text|no\s*text|no\s*letters|isometric|linocut|screenprint|prompt|1024x\d*|watercolor\s*wash|kodak\s*portra|imagegen|seedream)\b"
@@ -71,7 +72,7 @@ def format_table_cell(text: str, is_num: bool) -> str:
     is_short_num = is_num and len(raw) <= 13 and "/" not in raw
     wrap_cls = " nowrap-cell" if (is_compact_tag or is_short_num) else ""
     if is_num or is_compact_tag:
-        if raw.startswith("-¥") or raw.startswith("-$") or ("(-" in raw and not raw.startswith("+")) or "净亏" in raw or "必亏" in raw:
+        if raw.startswith("-¥") or raw.startswith("-$") or ("(-" in raw and not raw.startswith("+")) or "净亏" in raw or "亏损" in raw:
             return f'<span class="cell-neg{wrap_cls}">{format_rich_text(raw)}</span>'
         if raw.startswith("+¥") or raw.startswith("+$") or "(+" in raw:
             return f'<span class="cell-pos{wrap_cls}">{format_rich_text(raw)}</span>'
@@ -714,7 +715,7 @@ def assemble_16x9(doc: dict[str, Any], base_dir: Path, theme: dict[str, Any]) ->
         f'<div class="slide-topbar"><b>FALSIFICATION &amp; SOURCES</b><span>SLIDE {total_slides:02d} / {total_slides:02d}</span></div>'
         f'<h1 class="slide-action-title">口径边界、证伪红线与一手核验信源清单</h1>'
         f'<div class="slide-body single-col"><div>{refs_li}</div></div>'
-        f'<div class="slide-takeaway"><span>全部核心数字均经 quant_engine 确定性验算与 prose_diff 零漂移校验</span><span class="slide-foot">YUAN-RESEARCH</span></div>'
+        f'<div class="slide-takeaway"><span>测算口径与证据边界详见正文及参考文献</span><span class="slide-foot">YUAN-RESEARCH</span></div>'
         f"</section>"
     )
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>{esc(meta["title"])}</title><style>{build_css_vars(theme)}\n{css}</style></head><body>{"".join(slides)}</body></html>"""
@@ -722,6 +723,7 @@ def assemble_16x9(doc: dict[str, Any], base_dir: Path, theme: dict[str, Any]) ->
 
 def render_doc(doc_path: Path, out_html: Path, probe_mode: bool = False) -> None:
     doc = json.loads(scan_file_for_secrets(doc_path))
+    require_review_format(doc)
     for ref in doc.get("references", []):
         parse_url(ref.get("url"))
     layout = doc.get("meta", {}).get("layout", "a4-bento-dense")

@@ -40,6 +40,7 @@ def main() -> None:
         "art_style": "monocle-isometric" if args.theme in ("botanical-emerald", "monocle-paper") else "economist-print",
         "scope": {"geography": "中国本土", "historical_window": "2024-2025", "forecast_window": "2026E-2028E", "currency": "CNY"},
         "issue_tree": [],
+        "review_score_format": "0.0 / 10 – 10.0 / 10",
     }
     brief_path = root / "00-brief.json"
     if not brief_path.exists():

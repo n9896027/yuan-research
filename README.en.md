@@ -21,6 +21,12 @@ General-purpose AI Deep Research tools excel at broad web summarization, yet fre
   - [`validate_ledger.py`](skills/yuan-research/scripts/validate_ledger.py): single-ledger schema & source-tier validation, concurrent live URL check (`--offline` supported), SSRF private-IP blocking, prompt-metadata leak blocking, heuristic CA/CEP disclosure checks, and strict numeric/citation zero-drift verification;
   - [`assemble_html.py`](skills/yuan-research/scripts/assemble_html.py) + [`build_and_verify_pdf.mjs`](skills/yuan-research/scripts/build_and_verify_pdf.mjs): 3 master layouts (`a4-bento-dense`, `a4-editorial`, `16x9-consulting`) and 6 publication color themes.
 
+### Quality and blind review
+
+Use a ten-point scale with exactly one decimal place, such as `8.5 / 10`. Optional ledger and report fields `quality_score`, `blind_review_score` and `review_score` accept strings from `0.0 / 10` through `10.0 / 10`. Omit unrated fields. Explain deductions with evidence. Source tiers, ODI opportunity values and financial ratios retain their own units.
+
+Run `python3 skills/yuan-research/scripts/validate_ledger.py --prompt prompt.txt` before sharing a prompt. Use `--offline` for ledger checks without DNS or HTTP. See [security boundaries](SECURITY.md).
+
 ### Non-Goals
 
 - **Not licensed audit, legal counsel, or investment advice**: physical-anchor revenue triangulations and simulated P&Ls do not replace statutory tax filings, registry extracts, or accredited lab testing.

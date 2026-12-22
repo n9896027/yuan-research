@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from review_scores import require_review_format, valid_score, SCORE_ERROR
 from numeric import check_finite, count, items, labels, number
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -770,6 +771,12 @@ def render_heatmap_matrix(spec: dict[str, Any], theme: dict[str, Any]) -> str:
     rh = 32.0
     h = int(pad_t + len(rows) * rh + 16)
 
+    quality_scores = spec.get("quality_scores", False)
+    if quality_scores:
+        if any(not valid_score(v) for row in mat for v in row):
+            raise ValueError(SCORE_ERROR)
+        display = mat
+        mat = [[number(v.split()[0]) for v in row] for row in mat]
     flat = [number(v) for r in mat for v in r if v is not None]
     if not flat or len(mat) != len(rows) or any(len(r) != len(cols) for r in mat):
         raise ValueError("CHART_SHAPE: empty or misaligned heatmap")
@@ -797,7 +804,7 @@ def render_heatmap_matrix(spec: dict[str, Any], theme: dict[str, Any]) -> str:
             is_hi = (i, j) == highlight_rc
             stroke = f'stroke="{theme["primary"]}" stroke-width="2.4"' if is_hi else ""
             elems.append(f'<rect x="{cx + 1.5:.1f}" y="{ry + 1.5:.1f}" width="{cw - 3:.1f}" height="{rh - 3:.1f}" fill="{bg}" {stroke} rx="3"/>')
-            elems.append(f'<text x="{cx + cw / 2:.1f}" y="{ry + rh / 2 + 4:.1f}" text-anchor="middle" class="ct-mono" font-size="10.2" font-weight="{"700" if is_hi else "500"}" fill="{fg}">{fmt_num(number(val), decimals, unit)}</text>')
+            elems.append(f'<text x="{cx + cw / 2:.1f}" y="{ry + rh / 2 + 4:.1f}" text-anchor="middle" class="ct-mono" font-size="10.2" font-weight="{"700" if is_hi else "500"}" fill="{fg}">{display[i][j] if quality_scores else fmt_num(number(val), decimals, unit)}</text>')
 
     return chart_shell(spec, theme, "".join(elems), width=760, canvas_h=h)
 
@@ -988,6 +995,7 @@ def render_single(spec: dict[str, Any], theme_name: str = "economist") -> str:
     ctype = spec["chart_type"]
     if ctype not in RENDERERS:
         raise ValueError(f"Unsupported chart_type '{ctype}'. Choose from: {', '.join(RENDERERS)}")
+    require_review_format(spec)
     check_finite(spec)
     try:
         svg = RENDERERS[ctype](spec, theme)

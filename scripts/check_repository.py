@@ -38,6 +38,7 @@ USES_RE = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)", re.MULTILINE)
 PINNED_SHA_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 sys.path.insert(0, str(SKILL_ROOT / "scripts"))
 from preflight import PRIVATE_PATH_RE
+from review_scores import invalid_review
 
 
 def source_files():
@@ -108,6 +109,8 @@ def check_workflow_hardening_and_privacy() -> list[str]:
             content = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
+        if path.suffix in {".md", ".css", ".yaml", ".svg"} and invalid_review(content):
+            errs.append(f"Nonstandard review score in {path.relative_to(ROOT)}")
         pm = PRIVATE_PATH_RE.search(content)
         if pm:
             errs.append(f"Private machine path leaked in {path.relative_to(ROOT)}")

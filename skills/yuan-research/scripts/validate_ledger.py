@@ -26,6 +26,7 @@ from pathlib import Path
 
 from numeric import check_finite
 from preflight import SECRET_PATTERNS, scan_file_for_secrets
+from review_scores import SCORE_ERROR, invalid_review
 from url_guard import Blocked, check_single_url, is_public_http_url, parse_url
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -116,6 +117,8 @@ def validate_reference_urls(sources: list) -> list[str]:
 def validate_ledger_obj(ledger: dict) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
+    if invalid_review(ledger):
+        errors.append(SCORE_ERROR)
     check_finite(ledger)
     entries = ledger.get("sources", [])
     errors.extend(validate_reference_urls(entries))
@@ -157,6 +160,8 @@ def validate_report_doc(doc: dict, ledger_sources_count: int, quant_out: dict | 
     errors: list[str] = []
     warnings: list[str] = []
 
+    if invalid_review(doc):
+        errors.append(SCORE_ERROR)
     raw_dump = json.dumps(doc, ensure_ascii=False)
     emoji_hits = EMOJI_RE.findall(raw_dump)
     if emoji_hits:
@@ -230,8 +235,8 @@ def main() -> None:
         check_finite(quant_out)
     doc = json.loads(scan_file_for_secrets(Path(args.report_spec))) if args.report_spec else None
     for draft in (args.draft, args.polished):
-        if draft:
-            scan_file_for_secrets(Path(draft))
+        if draft and invalid_review(scan_file_for_secrets(Path(draft))):
+            errors.append(SCORE_ERROR)
     if bool(args.draft) != bool(args.polished):
         parser.error("--draft and --polished must be provided together")
     l_err, l_warn = validate_ledger_obj(ledger)
