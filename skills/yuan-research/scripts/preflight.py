@@ -17,12 +17,14 @@ SECRET_PATTERNS = [
     ("GITHUB_TOKEN", re.compile(r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}")),
     ("SERVICE_TOKEN", re.compile(r"(?:glpat-|xox[baprs]-|hf_|npm_|ya29\.)[A-Za-z0-9._-]{12,}")),
     ("AWS_ACCESS_KEY", re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}")),
-    ("AUTH_TOKEN", re.compile(r"(?i)(?:bearer|basic)\s+[a-z0-9+/._=-]{8,}|eyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]+")),
+    ("AUTH_TOKEN", re.compile(r"(?i)(?:bearer|authorization:\s*basic)\s+[a-z0-9+/._=-]{8,}|eyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]+")),
     ("SECRET_ASSIGNMENT", re.compile(
         r"""(?i)(?<![a-z0-9])(?:[a-z0-9_-]*[_-])?(?:api[_-]?key|token|secret|password|passwd|authorization|cookie|private[_-]?key)["']?\s*[:=]\s*\S"""
     )),
     ("ENV_ASSIGNMENT", re.compile(
-        r"(?<![a-zA-Z0-9_])(?:export\s+[a-zA-Z_]\w*|[A-Z_][A-Z0-9_]+)\s*=(?!=)\s*\S"
+        r"(?<![a-zA-Z0-9_])(?:export\s+[a-zA-Z_]\w*|"
+        r"(?!(?:N|WACC|CAGR|EBIT|EBITDA|FCFF|ROI|ROE|LTV|CAC|TAM|SAM|SOM)\s*=\s*[-+]?\d+(?:\.\d+)?%?(?![a-zA-Z0-9_]))"
+        r"[A-Z_][A-Z0-9_]*)\s*=(?!=)\s*\S"
     )),
     ("PRIVATE_PATH", PRIVATE_PATH_RE),
 ]

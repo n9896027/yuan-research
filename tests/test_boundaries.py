@@ -211,6 +211,28 @@ class PreflightTests(unittest.TestCase):
         self.assertNotIn("synthetic", result.stdout + result.stderr)
         self.assertIn("line 2", result.stderr)
 
+    def test_financial_notation_and_private_assignments(self):
+        self.assertIsNone(preflight.finding("Basic research covers WACC=8.5%, N=72 and ROI=3."))
+        for text in ("X=synthetic", "export ROI=3", "WACC=synthetic", "TOKEN=123", "PRIVATE_PORT=345"):
+            self.assertIsNotNone(preflight.finding(text))
+
+    def test_invalid_metric_values_rejected(self):
+        source = dict(id="S1", url=URL, tier="A")
+        metric = dict(label="收入", unit="元", period="2025", confidence="high", sources=["S1"])
+        for value in [True, "", None, "NaN", "-Inf", "Infinity"]:
+            payload = dict(sources=[source], metrics={"rev": dict(metric, value=value)})
+            self.assertTrue(ledger.validate_ledger_obj(payload)[0])
+
+    def test_failed_or_empty_quant_cannot_pass(self):
+        self.input.write_text(json.dumps({"sources": [dict(id="S", tier="A", url=URL)]}), encoding="utf-8")
+        for status, results in [("error", {"a": {}}), ("ok", {})]:
+            (self.root / "02-quant-outputs.json").write_text(
+                json.dumps(dict(status=status, results=results)), encoding="utf-8")
+            result = self.run_cli("--ledger", self.input)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("QUANT_OUTPUT", result.stderr)
+            self.assertNotIn("validation succeeded", result.stdout)
+
     def test_implicit_quant_outputs_scanned(self):
         self.input.write_text(json.dumps({"sources": [dict(id="S", tier="A", url=URL)]}), encoding="utf-8")
         (self.root / "02-quant-outputs.json").write_text('{"note": "token=synthetic"}', encoding="utf-8")

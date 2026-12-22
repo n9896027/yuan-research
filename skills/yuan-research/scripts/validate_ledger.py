@@ -67,6 +67,8 @@ def builtin_strict_drift_check(draft_path: Path, polished_path: Path) -> list[st
     if d_cites != p_cites:
         errs.append(f"Built-in strict citation drift detected (draft={sorted(d_cites)}, polished={sorted(p_cites)})")
     return errs
+
+
 # Block colored supplementary emojis (U+1F300..1FAFF) and colored emoji dingbats, while permitting monochrome typographic glyphs (✓ ✗)
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2705\u274C\u274E\u2728\u26A0\u26A1]|\uFE0F")
 GENERIC_LABEL_RE = re.compile(
@@ -123,7 +125,7 @@ def validate_ledger_obj(ledger: dict) -> tuple[list[str], list[str]]:
     entries = ledger.get("sources", [])
     errors.extend(validate_reference_urls(entries))
     sources = {s["id"]: s for s in entries}
-    if not sources or len(entries) != len(sources):
+    if not sources or len(entries) != len(sources) or any(not isinstance(k, str) or not k.strip() for k in sources):
         errors.append("Ledger requires non-empty sources with unique IDs")
     for sid, s in sources.items():
         if s.get("tier") not in ("A", "B", "C"):
@@ -133,6 +135,10 @@ def validate_ledger_obj(ledger: dict) -> tuple[list[str], list[str]]:
         for req in ("label", "value", "unit", "period", "confidence", "sources"):
             if req not in m:
                 errors.append(f"Metric '{mid}' missing required field '{req}'")
+        value = m.get("value")
+        if (value is None or isinstance(value, bool)
+                or isinstance(value, str) and (not value.strip() or re.fullmatch(r"[+-]?(?:nan|inf(?:inity)?)", value.strip(), re.I))):
+            errors.append(f"Metric '{mid}' has empty or invalid value")
         sids = m.get("sources", [])
         if not isinstance(sids, list) or not sids:
             errors.append(f"Metric '{mid}' has empty or invalid sources list")
@@ -233,6 +239,9 @@ def main() -> None:
     if args.quant_out or q_cand.is_file():
         quant_out = json.loads(scan_file_for_secrets(q_cand))
         check_finite(quant_out)
+        if (quant_out.get("status") != "ok" or not isinstance(quant_out.get("results"), dict)
+                or not quant_out["results"]):
+            errors.append("QUANT_OUTPUT: expected successful non-empty results")
     doc = json.loads(scan_file_for_secrets(Path(args.report_spec))) if args.report_spec else None
     for draft in (args.draft, args.polished):
         if draft and invalid_review(scan_file_for_secrets(Path(draft))):
