@@ -16,6 +16,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from preflight import scan_file_for_secrets
+from url_guard import parse_url
+
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 THEMES = json.loads((SKILL_ROOT / "assets" / "themes" / "themes.json").read_text(encoding="utf-8"))
 ICONS = json.loads((SKILL_ROOT / "assets" / "icons" / "icons.json").read_text(encoding="utf-8"))
@@ -718,7 +721,9 @@ def assemble_16x9(doc: dict[str, Any], base_dir: Path, theme: dict[str, Any]) ->
 
 
 def render_doc(doc_path: Path, out_html: Path, probe_mode: bool = False) -> None:
-    doc = json.loads(doc_path.read_text(encoding="utf-8"))
+    doc = json.loads(scan_file_for_secrets(doc_path))
+    for ref in doc.get("references", []):
+        parse_url(ref.get("url"))
     layout = doc.get("meta", {}).get("layout", "a4-bento-dense")
     theme_name = doc.get("meta", {}).get("theme", "botanical-emerald")
     theme = THEMES.get(theme_name, THEMES["botanical-emerald"])

@@ -16,18 +16,17 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import ipaddress
 import json
 import os
 import re
-import socket
-import ssl
 import subprocess
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
+from collections import Counter
 from pathlib import Path
+
+from numeric import check_finite
+from preflight import SECRET_PATTERNS, scan_file_for_secrets
+from url_guard import Blocked, check_single_url, is_public_http_url, parse_url
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 
@@ -55,19 +54,19 @@ def builtin_strict_drift_check(draft_path: Path, polished_path: Path) -> list[st
     """Portable fallback zero-drift check when yuan-writing is not co-installed."""
     d_txt = draft_path.read_text(encoding="utf-8")
     p_txt = polished_path.read_text(encoding="utf-8")
-    d_nums = set(BUILTIN_NUM_TOKEN_RE.findall(d_txt))
-    p_nums = set(BUILTIN_NUM_TOKEN_RE.findall(p_txt))
+    d_nums = Counter(BUILTIN_NUM_TOKEN_RE.findall(d_txt))
+    p_nums = Counter(BUILTIN_NUM_TOKEN_RE.findall(p_txt))
     missing = sorted(d_nums - p_nums)
     added = sorted(p_nums - d_nums)
-    d_cites = set(CITATION_NUM_RE.findall(d_txt))
-    p_cites = set(CITATION_NUM_RE.findall(p_txt))
+    d_cites = Counter(CITATION_NUM_RE.findall(d_txt))
+    p_cites = Counter(CITATION_NUM_RE.findall(p_txt))
     errs: list[str] = []
     if missing or added:
         errs.append(f"Built-in strict numeric drift detected (missing={missing[:8]}, added={added[:8]})")
     if d_cites != p_cites:
         errs.append(f"Built-in strict citation drift detected (draft={sorted(d_cites)}, polished={sorted(p_cites)})")
     return errs
-# Block colored supplementary emojis (U+1F300..1FAFF) and colored emoji dingbats, while permitting monochrome typographic glyphs (✓ ✗ ★)
+# Block colored supplementary emojis (U+1F300..1FAFF) and colored emoji dingbats, while permitting monochrome typographic glyphs (✓ ✗)
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2705\u274C\u274E\u2728\u26A0\u26A1]|\uFE0F")
 GENERIC_LABEL_RE = re.compile(
     r"^(?:[一二三四五六七八九十0-9]+[、.．\s]*)?(?:市场规模|行业现状|竞争格局|消费者画像|未来趋势|发展建议|风险提示|总结与展望|财务分析|品牌分析)(?:分析|概述|介绍|研究|情况)?$"
@@ -77,132 +76,64 @@ PROMPT_LEAK_RE = re.compile(
     r"(?i)\b(zero\s*text|no\s*text|no\s*letters|monocle\s*isometric|linocut|screenprint|prompt\s*:|1024x\d*|kodak\s*portra)\b"
 )
 HEURISTIC_DISCLOSURE_RE = re.compile(r"(编码|代理|公开口碑|非大样本|Heuristic)", re.IGNORECASE)
-SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("PEM_PRIVATE_KEY", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
-    ("API_SECRET_KEY", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
-    ("GITHUB_TOKEN", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
-    ("AWS_ACCESS_KEY", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-]
-
-
-def scan_file_for_secrets(file_path: Path) -> None:
-    """Fail-closed secret preflight: abort with exit code 2 without echoing secret values."""
-    txt = file_path.read_text(encoding="utf-8")
-    for idx, line in enumerate(txt.splitlines(), 1):
-        for label, pat in SECRET_PATTERNS:
-            if pat.search(line):
-                print(
-                    f"CRITICAL: Suspected {label} detected in {file_path.name}:{idx}. Aborting fail-closed without echoing value.",
-                    file=sys.stderr,
-                )
-                sys.exit(2)
-
-
-def is_public_http_url(url: str) -> tuple[bool, str]:
-    """Block SSRF against loopback, RFC1918 private, link-local, or cloud metadata addresses."""
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False, "INVALID_SCHEME_OR_HOST"
-    host = parsed.hostname.strip().lower()
-    if host in ("localhost", "localhost.localdomain") or host.endswith(".local") or host.endswith(".internal"):
-        return False, "BLOCKED_LOCAL_HOST"
-    try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-    except socket.gaierror:
-        return False, "DNS_FAIL"
-    for info in infos:
-        ip_str = info[4][0]
-        ip_obj = ipaddress.ip_address(ip_str)
-        if ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_reserved:
-            return False, "BLOCKED_PRIVATE_IP"
-    return True, "OK"
-
-
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        full_url = urllib.parse.urljoin(req.full_url, newurl)
-        ok, reason = is_public_http_url(full_url)
-        if not ok:
-            raise urllib.error.URLError(f"Blocked unsafe redirect ({reason})")
-        return super().redirect_request(req, fp, code, msg, headers, full_url)
-
-
-def check_single_url(sid: str, url: str, timeout: float = 7.0) -> tuple[str, str, int | str]:
-    ok_host, host_reason = is_public_http_url(url)
-    if not ok_host:
-        return sid, url, host_reason
-    ctx = ssl.create_default_context()
-    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _SafeRedirectHandler())
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36",
-        "Accept": "text/html,application/pdf,application/xhtml+xml,*/*;q=0.8",
-        "Range": "bytes=0-2048",
-    }
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            return sid, url, resp.getcode()
-    except urllib.error.HTTPError as e:
-        return sid, url, e.code
-    except urllib.error.URLError as e:
-        reason = str(getattr(e, "reason", e))
-        if "CERTIFICATE_VERIFY_FAILED" in reason or "SSL" in reason:
-            return sid, url, f"NET_WARN:TLS_VERIFY({reason[:48]})"
-        if "Blocked unsafe redirect" in reason:
-            return sid, url, "BLOCKED_PRIVATE_IP"
-        if "nodename nor servname" in reason or "Name or service not known" in reason:
-            return sid, url, "DNS_FAIL"
-        return sid, url, f"NET_WARN:{reason[:60]}"
-    except Exception as e:
-        return sid, url, f"NET_WARN:{str(e)[:60]}"
 
 
 def verify_external_urls(urls_by_id: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
     dedup: dict[str, str] = {}
-    for sid, u in urls_by_id:
-        if u and u.startswith(("http://", "https://")) and u not in dedup:
-            dedup[u] = sid
-    if not dedup:
-        return errors, warnings
-
-    items = [(sid, u) for u, sid in dedup.items()]
-    ok_count = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
-        futs = [pool.submit(check_single_url, sid, u) for sid, u in items]
-        for fut in concurrent.futures.as_completed(futs):
-            sid, u, status = fut.result()
-            if isinstance(status, int) and 200 <= status < 400:
-                ok_count += 1
-            elif status in (404, 410, "DNS_FAIL", "BLOCKED_LOCAL_HOST", "BLOCKED_PRIVATE_IP", "INVALID_SCHEME_OR_HOST"):
-                errors.append(f"Dead, unsafe, or hallucinated source URL [{sid}] ({status}): {u}")
-            elif status in (401, 403, 405, 429):
-                ok_count += 1
-                warnings.append(f"Source URL [{sid}] returned HTTP {status} (host live, bot/WAF gated): {u}")
-            else:
-                warnings.append(f"Source URL [{sid}] transient network check ({status}): {u}")
-    print(f"PASS: Live URL reachability verified ({ok_count}/{len(items)} live hosts, {len(errors)} dead 404/DNS).")
+    for sid, url in urls_by_id:
+        try:
+            parse_url(url)
+        except Blocked as exc:
+            errors.append(f"Source URL [{sid}] rejected ({exc})")
+        else:
+            dedup.setdefault(url, sid)
+    if dedup:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(dedup))) as pool:
+            futures = [pool.submit(check_single_url, sid, url) for url, sid in dedup.items()]
+            for future in futures:
+                sid, _, status = future.result()
+                if isinstance(status, int) and 200 <= status < 300:
+                    continue
+                if status in (401, 403, 405, 429):
+                    warnings.append(f"Source URL [{sid}] returned HTTP {status} (content unverified)")
+                else:
+                    errors.append(f"Source URL [{sid}] failed ({status})")
     return errors, warnings
+
+
+def validate_reference_urls(sources: list) -> list[str]:
+    errors = []
+    for idx, source in enumerate(sources, 1):
+        try:
+            parse_url(source.get("url"))
+        except Blocked as exc:
+            errors.append(f"Reference #{idx} requires a public HTTP(S) URL ({exc})")
+    return errors
 
 
 def validate_ledger_obj(ledger: dict) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
-    sources = {s["id"]: s for s in ledger.get("sources", [])}
+    check_finite(ledger)
+    entries = ledger.get("sources", [])
+    errors.extend(validate_reference_urls(entries))
+    sources = {s["id"]: s for s in entries}
+    if not sources or len(entries) != len(sources):
+        errors.append("Ledger requires non-empty sources with unique IDs")
     for sid, s in sources.items():
         if s.get("tier") not in ("A", "B", "C"):
             errors.append(f"Source '{sid}' missing valid tier A/B/C")
-        if not str(s.get("url", "")).startswith(("http://", "https://")):
-            errors.append(f"Source '{sid}' must carry a verifiable http(s) URL")
 
     for mid, m in ledger.get("metrics", {}).items():
         for req in ("label", "value", "unit", "period", "confidence", "sources"):
             if req not in m:
                 errors.append(f"Metric '{mid}' missing required field '{req}'")
         sids = m.get("sources", [])
-        if not sids:
-            errors.append(f"Metric '{mid}' has empty sources list")
+        if not isinstance(sids, list) or not sids:
+            errors.append(f"Metric '{mid}' has empty or invalid sources list")
+            continue
         tiers = []
         for sid in sids:
             if sid not in sources:
@@ -232,6 +163,7 @@ def validate_report_doc(doc: dict, ledger_sources_count: int, quant_out: dict | 
         errors.append(f"Report document contains banned emoji characters: {''.join(sorted(set(emoji_hits)))}")
 
     bib = doc.get("references", [])
+    errors.extend(validate_reference_urls(bib))
     max_ref = len(bib) if bib else ledger_sources_count
     cited = [int(n) for n in CITATION_NUM_RE.findall(raw_dump)]
     for c in cited:
@@ -269,7 +201,8 @@ def validate_report_doc(doc: dict, ledger_sources_count: int, quant_out: dict | 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Validate ledger, live URLs, yuan-writing fidelity, and report structure.")
-    parser.add_argument("--ledger", required=True, help="Path to 02-ledger.json")
+    parser.add_argument("--prompt", action="append", default=[], help="Local outbound prompt file to scan (repeatable)")
+    parser.add_argument("--ledger", help="Path to 02-ledger.json")
     parser.add_argument("--draft", help="Optional path to pre-polish draft.md")
     parser.add_argument("--polished", help="Optional path to yuan-writing polished.md")
     parser.add_argument("--report-spec", "--report-doc", dest="report_spec", help="Optional path to 06-report-doc.json")
@@ -280,11 +213,27 @@ def main() -> None:
     errors: list[str] = []
     warnings: list[str] = []
 
+    for prompt in args.prompt:
+        scan_file_for_secrets(Path(prompt))
+    if not args.ledger:
+        if not args.prompt or any((args.draft, args.polished, args.report_spec, args.quant_out)):
+            parser.error("--ledger is required except for standalone --prompt preflight")
+        print("PASS: Local prompt preflight completed.")
+        return
+
     ledger_path = Path(args.ledger).resolve()
-    for p_arg in (args.ledger, args.draft, args.polished, args.report_spec, args.quant_out):
-        if p_arg and Path(p_arg).is_file():
-            scan_file_for_secrets(Path(p_arg))
-    ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    q_cand = Path(args.quant_out) if args.quant_out else ledger_path.parent / "02-quant-outputs.json"
+    ledger = json.loads(scan_file_for_secrets(ledger_path))
+    quant_out = None
+    if args.quant_out or q_cand.is_file():
+        quant_out = json.loads(scan_file_for_secrets(q_cand))
+        check_finite(quant_out)
+    doc = json.loads(scan_file_for_secrets(Path(args.report_spec))) if args.report_spec else None
+    for draft in (args.draft, args.polished):
+        if draft:
+            scan_file_for_secrets(Path(draft))
+    if bool(args.draft) != bool(args.polished):
+        parser.error("--draft and --polished must be provided together")
     l_err, l_warn = validate_ledger_obj(ledger)
     errors.extend(l_err)
     warnings.extend(l_warn)
@@ -310,20 +259,15 @@ def main() -> None:
             else:
                 print("PASS: Built-in strict verifier confirmed zero numeric/citation drift.")
 
-    quant_out = None
-    q_cand = Path(args.quant_out) if args.quant_out else (ledger_path.parent / "02-quant-outputs.json")
-    if q_cand.is_file():
-        quant_out = json.loads(q_cand.read_text(encoding="utf-8"))
-
     if args.report_spec:
-        doc = json.loads(Path(args.report_spec).read_text(encoding="utf-8"))
+        check_finite(doc)
         for idx, ref in enumerate(doc.get("references", []), 1):
             url_pairs.append((f"REF-{idx}", ref.get("url", "")))
         d_err, d_warn = validate_report_doc(doc, len(ledger.get("sources", [])), quant_out=quant_out)
         errors.extend(d_err)
         warnings.extend(d_warn)
 
-    if not args.offline:
+    if not errors and not args.offline:
         u_err, u_warn = verify_external_urls(url_pairs)
         errors.extend(u_err)
         warnings.extend(u_warn)
@@ -339,4 +283,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+        sys.exit(f"ERROR: INVALID_INPUT ({type(exc).__name__})")

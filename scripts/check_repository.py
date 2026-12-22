@@ -36,7 +36,17 @@ EXPECTED_TOP_FILES = [
 MD_LINK_RE = re.compile(r"\]\((?!https?://|mailto:|#)([^)#\s]+)(?:#[^)\s]*)?\)")
 USES_RE = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)", re.MULTILINE)
 PINNED_SHA_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
-PRIVATE_PATH_RE = re.compile(r"/Users/[A-Za-z0-9_.-]+|/home/[A-Za-z0-9_.-]+")
+sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+from preflight import PRIVATE_PATH_RE
+
+
+def source_files():
+    """Inspect tracked package files, never ignored workspace inputs or symlink targets."""
+    paths = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode("utf-8")
+    for rel in paths.split("\0"):
+        path = ROOT / rel
+        if rel and not path.name.startswith(".env") and not path.is_symlink() and path.is_file():
+            yield path
 
 
 def check_files_and_links() -> list[str]:
@@ -45,7 +55,9 @@ def check_files_and_links() -> list[str]:
         if not (ROOT / rel).exists():
             errs.append(f"Missing required file: {rel}")
 
-    for md in ROOT.rglob("*.md"):
+    for md in source_files():
+        if md.suffix != ".md":
+            continue
         txt = md.read_text(encoding="utf-8")
         txt_no_code = re.sub(r"(?ms)^[ \t]*`{3,}.*?^[ \t]*`{3,}", "", txt)
         for m in MD_LINK_RE.finditer(txt_no_code):
@@ -91,18 +103,14 @@ def check_workflow_hardening_and_privacy() -> list[str]:
         if not PINNED_SHA_RE.match(ref):
             errs.append(f"Unpinned GitHub Action reference in verify.yml: {ref}")
 
-    for path in ROOT.rglob("*"):
-        if ".git" in path.parts or "__pycache__" in path.parts or not path.is_file():
-            continue
-        if path.resolve() == Path(__file__).resolve():
-            continue
+    for path in source_files():
         try:
             content = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
         pm = PRIVATE_PATH_RE.search(content)
         if pm:
-            errs.append(f"Private machine path leaked in {path.relative_to(ROOT)}: {pm.group(0)}")
+            errs.append(f"Private machine path leaked in {path.relative_to(ROOT)}")
     return errs
 
 
