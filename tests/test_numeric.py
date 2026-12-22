@@ -81,6 +81,20 @@ class FinancialTests(unittest.TestCase):
         loss = q.job_rolling_pnl_tranche(dict(periods=[dict(self.period, cogs_pct=0.8)]))
         self.assertIsNone(loss["periods"][0]["bep_monthly_orders"])
 
+    def test_exact_zero_margin_has_no_break_even(self):
+        period = dict(self.period, net_revenue=0.1, fixed_opex=1, cogs_pct=0.7, channel_mkt_pct=0.3)
+        row = q.job_rolling_pnl_tranche(dict(periods=[period]))["periods"][0]
+        self.assertEqual(row["net_cm"], 0)
+        self.assertIsNone(row["bep_monthly_orders"])
+        self.assertIsNone(row["bep_monthly_revenue"])
+
+    def test_break_even_units_and_rounding(self):
+        job = dict(periods=[self.period], net_aov=6, unit="USD")
+        with self.assertRaisesRegex(ValueError, "PNL_UNIT"):
+            q.job_rolling_pnl_tranche(job)
+        out = q.job_rolling_pnl_tranche(dict(job, revenue_unit_multiplier=1))
+        self.assertEqual(out["periods"][0]["bep_monthly_orders"], 3)
+
     def test_invalid_pnl(self):
         invalid = [dict(months=0), dict(months=1.5), dict(headcount=-1), dict(headcount=1.2),
                    dict(include_in_cash_curve=False), dict(cogs_pct=-1), dict(channel_mkt_pct=1.1),
@@ -96,6 +110,14 @@ class FinancialTests(unittest.TestCase):
         self.assertEqual(out["base_enterprise_value"], 100)
         self.assertEqual(out["sensitivity_matrix"][2][2], 50)
         self.assertEqual(out["terminal_value_share_pct"], 82.64)
+
+    def test_close_dcf_axes_stay_distinct(self):
+        out = q.job_dcf_sensitivity(dict(self.dcf, base_wacc=0.02001, base_terminal_growth=0.02))
+        w, g = out["sensitivity_row_wacc_pct"], out["sensitivity_col_g_pct"]
+        self.assertEqual((len(set(w)), len(set(g))), (5, 5))
+        self.assertGreater(min(w), max(g))
+        with self.assertRaisesRegex(ValueError, "DCF_GRID"):
+            q.job_dcf_sensitivity(dict(self.dcf, wacc_grid=[0.1, 0.1]))
 
     def test_invalid_dcf_grid_and_base(self):
         self.reject(q.job_dcf_sensitivity, self.dcf, dict(fcff_stream=[]), dict(fcff_stream=[0]),
@@ -165,6 +187,13 @@ class StatisticsTests(unittest.TestCase):
                          dict(attribute_lexicon=dict(self.voc["attribute_lexicon"], 新增=[""]))]:
             with self.subTest(change=override), self.assertRaises(ValueError):
                 q.job_voc_corpus_coding(dict(self.voc, **override))
+
+    def test_empirical_label_requires_sample(self):
+        with self.assertRaisesRegex(ValueError, "MISSING_SAMPLE"):
+            q.job_brand_cep_metrics(dict(brands=["甲"], cep_recall_rates={"甲": [1]}, data_provenance="survey"))
+        with self.assertRaisesRegex(ValueError, "MISSING_SAMPLE"):
+            q.job_correspondence_ca(dict(self.ca, data_provenance="survey",
+                                         contingency_table=[[1, 0, 0], [0, 1, 0], [0, 0, 1]]))
 
     def test_cep_certain_event(self):
         result = q.job_brand_cep_metrics(dict(brands=["甲"], cep_recall_rates={"甲": [1, 0.5]}))

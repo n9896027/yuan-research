@@ -4,21 +4,26 @@ quant_engine.py — Deterministic financial, market-sizing, brand-science, and s
 Zero external dependencies (Python 3 standard library only).
 
 Supported job types in input JSON (`{"jobs": [...]}`):
-  1. cagr               — Exact CAGR, delta, and period series interpolation
+  1. cagr               — CAGR, delta and growth multiple
   2. market_sizing      — Top-Down x Bottom-Up x Supply-Side triangulation & divergence guard
   3. unit_economics     — LTV, CAC, LTV/CAC, CAC Payback, contribution margin & break-even
-  4. dcf_sensitivity    — FCFF projection, Gordon Growth / Exit Multiple DCF & 2D WACC x g matrix
+  4. dcf_sensitivity    — FCFF projection, Gordon Growth DCF & 2D WACC x g matrix
   5. odi_opportunity    — Tony Ulwick Opportunity Score (Importance + max(Importance - Satisfaction, 0))
   6. brand_cep_metrics  — Ehrenberg-Bass MMS, Mental Penetration (MPen), Network Size (NS) & ESoS
   7. correspondence_ca  — Exact Correspondence Analysis (CA) 2D coordinates via pure-Python Jacobi SVD
+  8. voc_corpus_coding  — Review-level keyword counts and CA
+  9. multi_anchor_triangulation — Independent operating estimates
+ 10. channel_order_ue   — Channel-specific per-order contribution
+ 11. rolling_pnl_tranche — Period P&L, break-even and cash trough
 """
 from __future__ import annotations
 
 import argparse
-from functools import wraps
 import json
 import math
 import sys
+from decimal import Decimal
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +55,7 @@ def flag(obj: dict, key: str, default: bool = False) -> bool:
     return value
 
 
-def return_rate(value: Any, field: str) -> float:
+def growth_rate(value: Any, field: str) -> float:
     n = number(value, field)
     if n <= -1:
         raise ValueError(f"OUT_OF_RANGE: {field} must exceed -1")
@@ -180,7 +185,7 @@ def job_unit_economics(job: dict[str, Any]) -> dict[str, Any]:
 
 def _dcf_ev(fcffs: list[float], wacc: float, g: float) -> tuple[float, float, float]:
     wacc = number(wacc, "wacc", positive=True)
-    g = return_rate(g, "terminal_growth")
+    g = growth_rate(g, "terminal_growth")
     if g >= wacc or math.isclose(wacc, g, rel_tol=1e-12):
         raise ValueError("DCF_SPREAD: WACC must exceed terminal growth with a stable positive spread")
     flows = [number(cf, "fcff") for cf in items(fcffs, "fcff_stream")]
@@ -195,13 +200,22 @@ def _dcf_ev(fcffs: list[float], wacc: float, g: float) -> tuple[float, float, fl
     return ev, pv_explicit, tv_share
 
 
+def _axis_percentages(axis: list[float]) -> list[float]:
+    # Two-decimal labels can merge distinct scenarios near the Gordon boundary.
+    values = [number(x * 100, "grid percentage") for x in axis]
+    labels_pct = [float(f"{x:.12g}") for x in values]
+    if len(set(labels_pct)) != len(axis):
+        raise ValueError("DCF_GRID: repeated or indistinguishable axis values")
+    return labels_pct
+
+
 @checked_job
 def job_dcf_sensitivity(job: dict[str, Any]) -> dict[str, Any]:
     if "fcff_stream" in job:
         fcffs = [number(x, "fcff") for x in items(job["fcff_stream"], "fcff_stream")]
     else:
         rev = number(job["base_revenue"], "base_revenue", positive=True)
-        growths = [return_rate(x, "growth") for x in items(job["growth_rates"], "growth_rates")]
+        growths = [growth_rate(x, "growth") for x in items(job["growth_rates"], "growth_rates")]
         margins = [number(x, "margin") for x in items(job["ebit_margins"], "ebit_margins")]
         if len(growths) != len(margins):
             raise ValueError("DCF_LENGTH: growth_rates and ebit_margins must align")
@@ -217,7 +231,7 @@ def job_dcf_sensitivity(job: dict[str, Any]) -> dict[str, Any]:
             fcffs.append(number(cf, "projected_fcff"))
 
     base_wacc = number(job["base_wacc"], "base_wacc", positive=True)
-    base_g = return_rate(job["base_terminal_growth"], "base_terminal_growth")
+    base_g = growth_rate(job["base_terminal_growth"], "base_terminal_growth")
     max_gdp_g = number(job.get("max_nominal_gdp_growth", 0.04), "max_nominal_gdp_growth")
     net_debt = number(job.get("net_debt", 0.0), "net_debt")
     shares = number(job.get("diluted_shares", 1.0), "diluted_shares", positive=True)
@@ -239,7 +253,11 @@ def job_dcf_sensitivity(job: dict[str, Any]) -> dict[str, Any]:
     wacc_grid = items(job.get("wacc_grid", [base_wacc + i * step for i in offsets]), "wacc_grid")
     g_grid = items(job.get("terminal_growth_grid", [base_g + i * step / 2 for i in offsets]), "terminal_growth_grid")
     wacc_grid = [number(w, "wacc_grid", positive=True) for w in wacc_grid]
-    g_grid = [return_rate(g, "terminal_growth_grid") for g in g_grid]
+    g_grid = [growth_rate(g, "terminal_growth_grid") for g in g_grid]
+    row_percentages = _axis_percentages(wacc_grid)
+    col_percentages = _axis_percentages(g_grid)
+    if min(row_percentages) <= max(col_percentages):
+        raise ValueError("DCF_SPREAD: every WACC must exceed every terminal growth rate")
     matrix = []
     for w in wacc_grid:
         row = []
@@ -255,8 +273,8 @@ def job_dcf_sensitivity(job: dict[str, Any]) -> dict[str, Any]:
         "terminal_value_share_pct": round(tv_share * 100.0, 2),
         "base_equity_value": round(base_eq, 2),
         "base_value_per_share": round(base_per_share, 2),
-        "sensitivity_row_wacc_pct": [round(w * 100.0, 2) for w in wacc_grid],
-        "sensitivity_col_g_pct": [round(g * 100.0, 2) for g in g_grid],
+        "sensitivity_row_wacc_pct": row_percentages,
+        "sensitivity_col_g_pct": col_percentages,
         "sensitivity_matrix": matrix,
         "warnings": warnings,
     }
@@ -265,7 +283,9 @@ def job_dcf_sensitivity(job: dict[str, Any]) -> dict[str, Any]:
 @checked_job
 def job_odi_opportunity(job: dict[str, Any]) -> dict[str, Any]:
     ranked = []
-    for row in items(job["outcomes"], "outcomes"):
+    outcomes = items(job["outcomes"], "outcomes")
+    labels([row["outcome"] for row in outcomes], "outcomes")
+    for row in outcomes:
         imp = number(row["importance"], "importance", minimum=1, maximum=10)
         sat = number(row["satisfaction"], "satisfaction", minimum=1, maximum=10)
         opp = imp + max(imp - sat, 0.0)
@@ -296,6 +316,8 @@ def job_brand_cep_metrics(job: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("CEP_SEARCH: volumes must cover the full comparison set")
     provenance = str(job.get("data_provenance", "heuristic_proxy"))
     sample_n = count(job["sample_size_n"], "sample_size_n") if "sample_size_n" in job else None
+    if provenance != "heuristic_proxy" and sample_n is None:
+        raise ValueError("MISSING_SAMPLE: observed data requires sample_size_n")
 
     recall = {b: [rate(p, "recall") for p in items(links[b], "cep_recall_rates")] for b in brands}
     if len({len(row) for row in recall.values()}) != 1:
@@ -461,6 +483,8 @@ def job_correspondence_ca(job: dict[str, Any]) -> dict[str, Any]:
     dim2_pct = evals[1] / total_inertia * 100.0
     provenance = str(job.get("data_provenance", "heuristic_proxy"))
     sample_n = count(job["sample_size_n"], "sample_size_n") if "sample_size_n" in job else None
+    if provenance != "heuristic_proxy" and sample_n is None:
+        raise ValueError("MISSING_SAMPLE: observed data requires sample_size_n")
     warnings: list[str] = []
     if provenance == "heuristic_proxy" or not sample_n:
         warnings.append(
@@ -620,7 +644,9 @@ def job_channel_order_ue(job: dict[str, Any]) -> dict[str, Any]:
     scenarios_out = []
     warnings: list[str] = []
 
-    for sc in items(job["scenarios"], "scenarios"):
+    scenarios = items(job["scenarios"], "scenarios")
+    labels([sc["name"] for sc in scenarios], "scenario names")
+    for sc in scenarios:
         price = number(sc["realized_price"], "realized_price", positive=True)
         retention = retained(sc.get("return_rate", 0.10), "return_rate")
         bom = sc.get("bom_breakdown")
@@ -697,6 +723,11 @@ def job_rolling_pnl_tranche(job: dict[str, Any]) -> dict[str, Any]:
     retention = retained(job.get("front_gmv_return_rate", 0.10), "front_gmv_return_rate")
     aov = number(job.get("net_aov", 150.0), "net_aov", positive=True)
     tranche_1 = number(job.get("tranche_1_capital", 0.0), "tranche_1_capital", minimum=0)
+    # The legacy model expresses revenue in ten-thousands, AOV in individual units.
+    unit = job.get("unit", "万元 RMB")
+    if unit not in ("万元 RMB", "万元", "万元人民币", "人民币万元") and "revenue_unit_multiplier" not in job:
+        raise ValueError("PNL_UNIT: specify revenue_unit_multiplier for non-default revenue units")
+    multiplier = number(job.get("revenue_unit_multiplier", 10000), "revenue_unit_multiplier", positive=True)
     periods_out = []
     cum_ebit = 0.0
     min_cum_cash = 0.0
@@ -713,7 +744,11 @@ def job_rolling_pnl_tranche(job: dict[str, Any]) -> dict[str, Any]:
         gp = net_rev - cogs
         mkt_rate = rate(p["channel_mkt_pct"], "channel_mkt_pct")
         mkt = net_rev * mkt_rate
-        net_cm = gp - mkt
+        # Compute the margin from the quoted decimal rates before multiplying.
+        # Subtracting two rounded amounts can make a zero margin look positive.
+        decimal_margin = Decimal(1) - Decimal(str(cogs_rate)) - Decimal(str(mkt_rate))
+        cm_margin = float(decimal_margin)
+        net_cm = net_rev * cm_margin
         opex = number(p["fixed_opex"], "fixed_opex", minimum=0)
         ebit = net_cm - opex
         net_inc = ebit * (1.0 - tax_rate) if ebit > 0 else ebit
@@ -724,9 +759,13 @@ def job_rolling_pnl_tranche(job: dict[str, Any]) -> dict[str, Any]:
             cum_ebit = number(cum_ebit + ebit, "cumulative EBIT")
             min_cum_cash = min(min_cum_cash, cum_ebit)
 
-        cm_margin = (net_cm / net_rev)
         bep_rev = (opex / cm_margin) if cm_margin > 0 else None
         bep_monthly_rev = (bep_rev / months) if bep_rev is not None else None
+
+        orders = None
+        if decimal_margin > 0:
+            orders = math.ceil(Decimal(str(opex)) * Decimal(str(multiplier))
+                               / (decimal_margin * months * Decimal(str(aov))))
 
         periods_out.append({
             "id": p["id"],
@@ -751,7 +790,7 @@ def job_rolling_pnl_tranche(job: dict[str, Any]) -> dict[str, Any]:
             "net_margin_pct": round(net_inc / net_rev * 100.0, 1),
             "bep_net_revenue": round(bep_rev, 1) if bep_rev is not None else None,
             "bep_monthly_revenue": round(bep_monthly_rev, 1) if bep_monthly_rev is not None else None,
-            "bep_monthly_orders": round((bep_monthly_rev * 10000.0) / aov) if bep_monthly_rev is not None else None,
+            "bep_monthly_orders": orders,
             "rev_per_capita": round(net_rev / hc, 1) if hc > 0 else None,
         })
 
@@ -761,7 +800,8 @@ def job_rolling_pnl_tranche(job: dict[str, Any]) -> dict[str, Any]:
         warnings.append(f"TRANCHE_1_TIGHT: 累计经营最大现金消耗 {peak_burn:.1f} 逼近或超过首期实缴 {tranche_1:.1f} 的 85% 警戒线")
 
     return {
-        "unit": job.get("unit", "万元 RMB"),
+        "unit": unit,
+        "revenue_unit_multiplier": multiplier,
         "periods": periods_out,
         "peak_operating_cash_trough": round(min_cum_cash, 1),
         "tranche_1_covers_j_curve": (tranche_1 > peak_burn * 1.2) if tranche_1 > 0 else None,
@@ -791,6 +831,7 @@ def main() -> None:
     args = parser.parse_args()
 
     payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    check_finite(payload)
     results: dict[str, Any] = {}
     all_warnings: list[str] = []
 
